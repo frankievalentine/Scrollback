@@ -44,7 +44,7 @@ pub fn install(cx: &mut App) {
     }));
     cx.spawn(async move |cx| {
         while let Some(chosen) = receive.next().await {
-            cx.update(|cx| act(chosen, cx)).ok();
+            cx.update(|cx| act(chosen, cx));
         }
     })
     .detach();

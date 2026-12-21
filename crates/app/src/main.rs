@@ -16,7 +16,7 @@ mod tray;
 mod ui;
 
 use gpui::{
-    prelude::*, px, size, App, Application, AssetSource, Bounds, Global, SharedString,
+    prelude::*, px, size, App, AssetSource, Bounds, Global, SharedString,
     WindowBounds, WindowHandle, WindowOptions,
 };
 use home::Home;
@@ -67,19 +67,22 @@ impl Global for MainWindow {}
 
 /// Bring the session window forward, opening it if it is closed, and select
 /// a session in it when one is named.
-pub fn open_main(cx: &mut App, select: Option<String>) -> Option<WindowHandle<Home>> {
-    open_main_with(cx, select, String::new())
+pub fn open_main(cx: &mut App, select: Option<String>) {
+    open_main_with(cx, select, String::new(), |_, _| {});
 }
 
+/// As `open_main`, with a search already typed. `then` runs once the window
+/// is there, since GPUI opens windows in a task of their own.
 fn open_main_with(
     cx: &mut App,
     select: Option<String>,
     query: String,
-) -> Option<WindowHandle<Home>> {
+    then: impl FnOnce(WindowHandle<Home>, &mut App) + 'static,
+) {
     // SCROLLBACK_BACKGROUND=1 opens windows without taking the keyboard, for
     // checking the app while someone is typing elsewhere.
     let quiet = std::env::var_os("SCROLLBACK_BACKGROUND").is_some();
-    let pick = |home: &mut Home, cx: &mut gpui::Context<Home>| {
+    let pick = move |home: &mut Home, cx: &mut gpui::Context<Home>| {
         if let Some(key) = &select {
             home.show_session(key, cx);
         }
@@ -93,7 +96,8 @@ fn open_main_with(
             if !quiet {
                 cx.activate(true);
             }
-            return Some(window);
+            then(window, cx);
+            return;
         }
     }
 
@@ -107,8 +111,7 @@ fn open_main_with(
         .and_then(|h| h.parse::<f32>().ok())
         .unwrap_or(820.);
     let bounds = Bounds::centered(None, size(px(1180.), px(height)), cx);
-    let window = cx
-        .open_window(
+    let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(760.), px(480.))),
@@ -117,20 +120,31 @@ fn open_main_with(
                 window_decorations: chrome::decorations(),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let view = cx.new(|cx| Home::new(sessions, status, query, cx));
                 view.update(cx, |home, cx| home.watch_window(window, cx));
-                window.focus(&view.read(cx).focus);
+                { let focus = view.read(cx).focus.clone(); window.focus(&focus, cx); }
                 view
             },
-        )
-        .ok()?;
-    cx.set_global(MainWindow(Some(window)));
-    window.update(cx, |home, _, cx| pick(home, cx)).ok();
-    if !quiet {
-        cx.activate(true);
-    }
-    Some(window)
+        );
+    cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(err) => {
+                eprintln!("opening the main window: {err:#}");
+                return;
+            }
+        };
+        cx.update(|cx| {
+            cx.set_global(MainWindow(Some(window)));
+            window.update(cx, |home, _, cx| pick(home, cx)).ok();
+            if !quiet {
+                cx.activate(true);
+            }
+            then(window, cx);
+        });
+    })
+    .detach();
 }
 
 fn main() {
@@ -140,7 +154,7 @@ fn main() {
     let at_login = args.iter().any(|arg| arg == login::AT_LOGIN);
     let query = args.into_iter().filter(|arg| arg != login::AT_LOGIN).collect::<Vec<_>>().join(" ");
 
-    let app = Application::new().with_assets(Assets);
+    let app = gpui_platform::application().with_assets(Assets);
     // Clicking the Dock icon when the window is closed brings it back.
     app.on_reopen(|cx| {
         open_main(cx, None);
@@ -158,7 +172,7 @@ fn main() {
         // index is still brought up to date and summaries still written.
         if at_login && tray::showing(cx) {
             background::start(cx);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() && !tray::showing(cx) {
                     cx.quit();
                 }
@@ -166,9 +180,9 @@ fn main() {
             .detach();
             return;
         }
-        let opened = open_main_with(cx, None, query).expect("opening the main window");
+        open_main_with(cx, None, query, dev_keys);
         background::start(cx);
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() && !tray::showing(cx) {
                 cx.quit();
             }
@@ -199,45 +213,48 @@ fn main() {
                     let mut config = cx.global::<settings::Settings>().0.clone();
                     config.hidden_sources.push(slug);
                     settings::store(config, cx);
-                })
-                .ok();
+                });
             })
             .detach();
         }
 
-        // Development aid: `SCROLLBACK_DEV_KEYS="enter r u n"` presses those
-        // keys through a window's own key handling shortly after launch and
-        // logs what its view holds after each, so typing can be checked in a
-        // window that never takes the keyboard.
-        if let Ok(keys) = std::env::var("SCROLLBACK_DEV_KEYS") {
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(900))
-                    .await;
-                for key in keys.split_whitespace() {
-                    let Ok(keystroke) = gpui::Keystroke::parse(key) else {
-                        eprintln!("key {key}: not a key");
-                        continue;
-                    };
-                    let handled = cx
-                        .update_window(opened.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx))
-                        .unwrap_or(false);
-                    let state = opened
-                        .read_with(cx, |home, _| home.dev_state())
-                        .unwrap_or_else(|_| "window closed".to_string());
-                    // Whether the keyboard is on the window itself or has
-                    // moved to one of its controls.
-                    let home_focus = opened.read_with(cx, |home, _| home.focus.clone()).ok();
-                    let on_control = cx
-                        .update_window(opened.into(), |_, window, cx| {
-                            window.focused(cx).is_some()
-                                && !home_focus.as_ref().is_some_and(|f| f.is_focused(window))
-                        })
-                        .unwrap_or(false);
-                    eprintln!("key {key}: handled={handled} on_control={on_control} {state}");
-                }
-            })
-            .detach();
-        }
     });
+}
+
+/// Development aid: `SCROLLBACK_DEV_KEYS="enter r u n"` presses those keys
+/// through the session window's own key handling shortly after launch and
+/// logs what its view holds after each, so typing can be checked in a window
+/// that never takes the keyboard.
+fn dev_keys(opened: WindowHandle<Home>, cx: &mut App) {
+    if let Ok(keys) = std::env::var("SCROLLBACK_DEV_KEYS") {
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(900))
+                .await;
+            let os = cx.update(|cx| cx.platform_info().os);
+            for key in keys.split_whitespace() {
+                let Ok(keystroke) = gpui::Keystroke::parse_with_os(key, os) else {
+                    eprintln!("key {key}: not a key");
+                    continue;
+                };
+                let handled = cx
+                    .update_window(opened.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+                    .unwrap_or(false);
+                let state = opened
+                    .read_with(cx, |home, _| home.dev_state())
+                    .unwrap_or_else(|_| "window closed".to_string());
+                // Whether the keyboard is on the window itself or has
+                // moved to one of its controls.
+                let home_focus = opened.read_with(cx, |home, _| home.focus.clone()).ok();
+                let on_control = cx
+                    .update_window(opened.into(), |_, window, cx| {
+                        window.focused(cx).is_some()
+                            && !home_focus.as_ref().is_some_and(|f| f.is_focused(window))
+                    })
+                    .unwrap_or(false);
+                eprintln!("key {key}: handled={handled} on_control={on_control} {state}");
+            }
+        })
+        .detach();
+    }
 }

@@ -30,7 +30,7 @@ pub fn start(cx: &mut App) {
                     .is_some_and(|window| window.read_with(cx, |_, _| ()).is_ok());
                 (!window_open && config.onboarded && config.auto_summarize).then(|| config.clone())
             });
-            let Ok(Some(config)) = wanted else { continue };
+            let Some(config) = wanted else { continue };
             if paused_until.is_some_and(|until| Instant::now() < until) {
                 continue;
             }
