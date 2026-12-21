@@ -89,19 +89,24 @@ pub fn open(cx: &mut App, tab: Tab) {
             window_decorations: chrome::decorations(),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             let view = cx.new(|cx| SettingsView::new(tab, window, cx));
-            window.focus(&view.read(cx).focus);
+            { let focus = view.read(cx).focus.clone(); window.focus(&focus, cx); }
             view
         },
     );
-    if let Ok(handle) = opened {
-        cx.set_global(OpenWindow(Some(handle)));
-        // SCROLLBACK_BACKGROUND keeps development runs from taking the keyboard.
-        if std::env::var_os("SCROLLBACK_BACKGROUND").is_none() {
-            cx.activate(true);
-        }
-    }
+    // GPUI opens windows in a task of their own.
+    cx.spawn(async move |cx| {
+        let Ok(handle) = opened.await else { return };
+        cx.update(|cx| {
+            cx.set_global(OpenWindow(Some(handle)));
+            // SCROLLBACK_BACKGROUND keeps development runs from taking the keyboard.
+            if std::env::var_os("SCROLLBACK_BACKGROUND").is_none() {
+                cx.activate(true);
+            }
+        });
+    })
+    .detach();
 }
 
 pub struct SettingsView {
@@ -807,7 +812,7 @@ impl Render for SettingsView {
             }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, window, _| ui::pointer_used(&this.focus, window)),
+                cx.listener(|this, _, window, cx| ui::pointer_used(&this.focus, window, cx)),
             )
             .size_full()
             .flex()

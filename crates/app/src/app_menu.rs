@@ -48,17 +48,21 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
 
     // "secondary" is the command key on a Mac and the control key elsewhere.
+    // GPUI only works that out for bindings loaded through `load`.
+    let key = |keys: &str, action: Box<dyn gpui::Action>| {
+        KeyBinding::load(keys, action, None, false, None, cx).expect("a valid key binding")
+    };
     let mut keys = vec![
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-r", Reindex, None),
-        KeyBinding::new("secondary-w", CloseWindow, None),
-        KeyBinding::new("secondary-0", ShowWindow, None),
-        KeyBinding::new("secondary-1", ShowSessions, None),
-        KeyBinding::new("secondary-2", ShowActivity, None),
-        KeyBinding::new("secondary-s", WriteSummary, None),
-        KeyBinding::new("secondary-f", FindInTranscript, None),
-        KeyBinding::new("secondary-shift-e", ExportSession, None),
+        key("secondary-,", Box::new(OpenSettings)),
+        key("secondary-q", Box::new(Quit)),
+        key("secondary-r", Box::new(Reindex)),
+        key("secondary-w", Box::new(CloseWindow)),
+        key("secondary-0", Box::new(ShowWindow)),
+        key("secondary-1", Box::new(ShowSessions)),
+        key("secondary-2", Box::new(ShowActivity)),
+        key("secondary-s", Box::new(WriteSummary)),
+        key("secondary-f", Box::new(FindInTranscript)),
+        key("secondary-shift-e", Box::new(ExportSession)),
     ];
     if cfg!(target_os = "macos") {
         // Hiding the app and minimising from the keyboard are Mac habits;
@@ -103,10 +107,11 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Quit Scrollback", Quit),
             ],
+            disabled: false,
         });
     }
     menus.extend([
-        Menu { name: "File".into(), items: file },
+        Menu { name: "File".into(), items: file, disabled: false },
         Menu {
             name: "Session".into(),
             items: vec![
@@ -117,6 +122,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Write Summary", WriteSummary),
                 MenuItem::action("Export as Markdown…", ExportSession),
             ],
+            disabled: false,
         },
         Menu {
             name: "View".into(),
@@ -124,6 +130,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Sessions", ShowSessions),
                 MenuItem::action("Activity", ShowActivity),
             ],
+            disabled: false,
         },
     ]);
     menus.push(if mac {
@@ -135,11 +142,13 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Sessions Window", ShowWindow),
             ],
+            disabled: false,
         }
     } else {
         Menu {
             name: "Help".into(),
             items: vec![MenuItem::action("About Scrollback", About)],
+            disabled: false,
         }
     });
     menus

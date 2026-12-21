@@ -82,23 +82,23 @@ impl TextField {
             "enter" => self.commit(cx),
             "escape" => {
                 self.text = self.settled.clone();
-                window.blur();
+                window.blur(cx);
             }
             "backspace" => {
-                if mods.secondary() || mods.alt {
+                if mods.secondary(cx) || mods.alt {
                     self.text.clear();
                 } else {
                     self.text.pop();
                 }
             }
-            "v" if mods.secondary() => {
+            "v" if mods.secondary(cx) => {
                 if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     // One line only: a pasted key often ends in a newline.
                     self.text.push_str(pasted.lines().next().unwrap_or("").trim());
                 }
             }
             _ => {
-                if mods.secondary() || mods.control || mods.function {
+                if mods.secondary(cx) || mods.control || mods.function {
                     return;
                 }
                 let Some(typed) = keystroke.key_char.as_deref() else { return };

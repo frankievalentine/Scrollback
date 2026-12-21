@@ -119,9 +119,9 @@ pub fn control_key(
     if key == "tab" && !mods.platform && !mods.control && !mods.alt {
         set_keyboard(true);
         if mods.shift {
-            window.focus_prev();
+            window.focus_prev(cx);
         } else {
-            window.focus_next();
+            window.focus_next(cx);
         }
         window.refresh();
         cx.stop_propagation();
@@ -136,7 +136,7 @@ pub fn control_key(
             true
         }
         "escape" => {
-            window.focus(home);
+            window.focus(home, cx);
             set_keyboard(false);
             window.refresh();
             cx.stop_propagation();
@@ -144,7 +144,7 @@ pub fn control_key(
         }
         // Anything else is for the window: give it the keyboard back.
         _ => {
-            window.focus(home);
+            window.focus(home, cx);
             false
         }
     }
@@ -153,8 +153,8 @@ pub fn control_key(
 /// What every window does on a mouse press: the ring goes away, and the
 /// keyboard returns to the window itself, so a later Enter is not taken as
 /// another press of whatever was just clicked.
-pub fn pointer_used(home: &gpui::FocusHandle, window: &mut Window) {
-    window.focus(home);
+pub fn pointer_used(home: &gpui::FocusHandle, window: &mut Window, cx: &mut gpui::App) {
+    window.focus(home, cx);
     if set_keyboard(false) {
         window.refresh();
     }
@@ -176,6 +176,7 @@ pub fn tab_stop<E: InteractiveElement>(element: E, t: &Theme) -> E {
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.5),
         spread_radius: px(spread),
+        inset: false,
     };
     let ring = vec![band(t.accent, 4.), band(t.bg, 2.)];
     element.focus(move |style| style.shadow(ring))
@@ -285,7 +286,7 @@ impl<E: Styled + Sized> OneLine for E {}
 /// than fits. Put it in a `relative` parent that is the size of the area.
 pub fn scrollbar(handle: &ScrollHandle, t: &Theme) -> Option<Div> {
     let view = handle.bounds().size.height;
-    let beyond = handle.max_offset().height;
+    let beyond = handle.max_offset().y;
     if view <= px(0.) || beyond <= px(1.) {
         return None;
     }
@@ -321,7 +322,7 @@ pub fn settle<V: 'static>(
     cx.on_next_frame(window, move |_, _, cx| {
         let now: f32 = handles
             .iter()
-            .map(|h| f32::from(h.bounds().size.height) * 3. + f32::from(h.max_offset().height))
+            .map(|h| f32::from(h.bounds().size.height) * 3. + f32::from(h.max_offset().y))
             .sum();
         if (measured.get() - now).abs() > 0.5 {
             measured.set(now);

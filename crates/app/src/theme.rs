@@ -237,6 +237,7 @@ fn shadow(color: u32, y: f32, blur: f32, spread: f32) -> BoxShadow {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
+        inset: false,
     }
 }
 

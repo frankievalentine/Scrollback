@@ -17,7 +17,8 @@ embed-resource = "3"
 scrollback-core = { path = "../core" }
 anyhow.workspace = true
 chrono.workspace = true
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit", "wayland", "x11"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 futures = "0.3"
 tray-icon = { version = "0.26", default-features = false }

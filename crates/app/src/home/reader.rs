@@ -470,7 +470,7 @@ impl Home {
                 }
             }
             "backspace" => {
-                if mods.secondary() || mods.alt {
+                if mods.secondary(cx) || mods.alt {
                     find.query.clear();
                 } else {
                     find.query.pop();
@@ -478,7 +478,7 @@ impl Home {
                 reading.search();
             }
             _ => {
-                if mods.secondary() || mods.control || mods.function {
+                if mods.secondary(cx) || mods.control || mods.function {
                     return false;
                 }
                 let Some(typed) = keystroke.key_char.as_deref() else { return true };

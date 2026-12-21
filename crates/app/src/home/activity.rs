@@ -382,7 +382,7 @@ impl Home {
                         ),
                 );
             }
-            if (count - 1 - i) % every == 0 {
+            if (count - 1 - i).is_multiple_of(every) {
                 column = column.child(
                     div()
                         .absolute()
@@ -1075,7 +1075,7 @@ fn value_label(value: f64, measure: Measure) -> String {
             let digits = whole.to_string();
             let mut grouped = String::new();
             for (i, c) in digits.chars().enumerate() {
-                if i > 0 && (digits.len() - i) % 3 == 0 {
+                if i > 0 && (digits.len() - i).is_multiple_of(3) {
                     grouped.push(',');
                 }
                 grouped.push(c);

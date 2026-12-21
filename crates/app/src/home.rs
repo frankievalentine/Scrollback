@@ -719,7 +719,7 @@ impl Home {
         // the system's text input. Command shortcuts (control ones off the
         // Mac) belong to the menus and arrive as their commands; only the one
         // with backspace is handled here.
-        let ours = !event.keystroke.modifiers.secondary() || event.keystroke.key == "backspace";
+        let ours = !event.keystroke.modifiers.secondary(cx) || event.keystroke.key == "backspace";
         if ours {
             cx.stop_propagation();
             self.typed_at = Instant::now();
@@ -741,7 +741,7 @@ impl Home {
                 "enter" => self.copy_resume(cx),
                 "]" => self.move_prompt(1, cx),
                 "[" => self.move_prompt(-1, cx),
-                "o" if !mods.secondary() => self.toggle_current_turn(cx),
+                "o" if !mods.secondary(cx) => self.toggle_current_turn(cx),
                 _ => {}
             }
             return;
@@ -789,7 +789,7 @@ impl Home {
                 cx.notify();
             }
             "backspace" => {
-                if mods.secondary() || mods.alt {
+                if mods.secondary(cx) || mods.alt {
                     self.query.clear();
                 } else {
                     self.query.pop();
@@ -1530,7 +1530,7 @@ impl Render for Home {
                 .on_key_down(cx.listener(Self::on_key))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _, window, _| ui::pointer_used(&this.focus, window)),
+                    cx.listener(|this, _, window, cx| ui::pointer_used(&this.focus, window, cx)),
                 )
                 .size_full()
                 .flex()
@@ -1609,7 +1609,7 @@ impl Render for Home {
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, window, _| ui::pointer_used(&this.focus, window)),
+                cx.listener(|this, _, window, cx| ui::pointer_used(&this.focus, window, cx)),
             )
             .size_full()
             .flex()
@@ -1661,7 +1661,10 @@ fn day_heading(text: &SharedString, pixels: &[Range<usize>], count: &str, t: &Th
         .border_color(t.line)
         .line_height(px(32.))
         .child(
+            // It takes the room the count leaves: a heading in two fonts
+            // is measured narrower than it draws.
             div()
+                .flex_1()
                 .min_w(px(0.))
                 .one_line()
                 .text_size(px(text::DISPLAY))
