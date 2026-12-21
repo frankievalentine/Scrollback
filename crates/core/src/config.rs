@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::provider::{Endpoint, Provider, CLAUDE_MODELS};
 
-/// How long a session can be asked to stay quiet before it is summarised.
+/// How long a session can be asked to stay quiet before it is summarized.
 pub const QUIET_MINUTES: [u32; 4] = [5, 10, 30, 60];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16,14 +16,14 @@ pub struct Config {
     #[serde(default = "yes")]
     pub auto_summarize: bool,
     /// Whether the first-run screen has been seen and answered. Until it
-    /// has, nothing is summarised unasked.
+    /// has, nothing is summarized unasked.
     #[serde(default)]
     pub onboarded: bool,
     /// Minutes a session must be quiet before it counts as finished and its
     /// summary is written unasked.
     #[serde(default = "ten")]
     pub quiet_minutes: u32,
-    /// Also summarise a session while it is still in use, and bring that
+    /// Also summarize a session while it is still in use, and bring that
     /// summary up to date every so often, so the session can be found by
     /// what it is about before it ends.
     #[serde(default = "yes")]
@@ -68,6 +68,10 @@ pub struct Config {
     /// has its own name so that it starts off for them too.
     #[serde(default)]
     pub menu_bar_menu: bool,
+    /// Ask GitHub once a day whether a newer version is out, so the sidebar
+    /// can say so. Nothing about the sessions is sent.
+    #[serde(default = "yes")]
+    pub check_for_updates: bool,
 }
 
 fn yes() -> bool {
@@ -105,6 +109,7 @@ impl Default for Config {
             hidden_sources: Vec::new(),
             folders: BTreeMap::new(),
             menu_bar_menu: false,
+            check_for_updates: true,
         }
     }
 }

@@ -14,6 +14,7 @@ pub mod sources;
 pub mod store;
 pub mod summarize;
 pub mod transcript;
+pub mod updates;
 pub mod usage;
 
 pub use activity::Activity;

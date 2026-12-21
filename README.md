@@ -25,7 +25,7 @@ scrolling through transcripts.
   summaries and every message in every session, with results as you type.
 - **Summaries by default.** Once a session goes quiet, Scrollback writes a
   title, a short summary, how it ended and anything left to pick up. Sessions
-  you are still working in are summarised as you go. Claude Haiku writes them
+  you are still working in are summarized as you go. Claude Haiku writes them
   unless you choose Ollama or another service.
 - **Read it as a conversation.** Open a session to see what you asked, what the
   agent answered and the files it changed, under the steps the summary
@@ -44,6 +44,9 @@ scrolling through transcripts.
   keeps Scrollback writing summaries after its window is closed.
 - **Read-only and local.** Scrollback never writes to your tools' files, and
   its index stays on your computer.
+- **Update notice.** Once a day Scrollback asks GitHub whether a newer
+  version is out, and says so in the sidebar. The request carries only the
+  version number. Check by hand, or switch it off, in Settings, About.
 
 ## Screenshots
 
@@ -108,7 +111,7 @@ Applications by Control-clicking it and choosing Open, or run:
 xattr -dr com.apple.quarantine /Applications/Scrollback.app
 ```
 
-**First launch on Windows.** SmartScreen may warn about an unrecognised app;
+**First launch on Windows.** SmartScreen may warn about an unrecognized app;
 choose More info, then Run anyway.
 
 ## Summaries
@@ -160,7 +163,7 @@ The same index is available from a terminal:
 scrollback list                  # recent sessions
 scrollback search token refresh  # fuzzy search
 scrollback show runyard redesign # a session's summary
-scrollback summarize -n 10       # summarise the ten newest without one
+scrollback summarize -n 10       # summarize the ten newest without one
 scrollback export runyard -o runyard.md  # a session as Markdown
 scrollback --help                # everything else
 ```

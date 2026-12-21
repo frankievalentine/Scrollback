@@ -1,6 +1,6 @@
 //! The first-run screen: which harnesses were found, the choice of whether
 //! summaries are written unasked, and the most recent sessions as a first
-//! look. Nothing is summarised until this screen has been answered.
+//! look. Nothing is summarized until this screen has been answered.
 
 use super::{counted, facts, label, logo, Home};
 use crate::heading;
@@ -351,8 +351,8 @@ impl Home {
             );
         }
         let total = self.sessions.len();
-        let summarised = self.sessions.iter().filter(|s| s.summary.is_some()).count();
-        let counts = match (total, summarised) {
+        let summarized = self.sessions.iter().filter(|s| s.summary.is_some()).count();
+        let counts = match (total, summarized) {
             (1, 0) => "1 session indexed, without a summary yet.".to_string(),
             (1, _) => "1 session indexed, with a summary.".to_string(),
             (n, 0) => format!("{n} sessions indexed, none with a summary yet."),

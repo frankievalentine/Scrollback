@@ -127,7 +127,7 @@ impl Home {
     }
 
     /// Write the digest when the view is open and the one on hand is missing
-    /// or out of date. Follows the auto-summarise setting, and waits for
+    /// or out of date. Follows the auto-summarize setting, and waits for
     /// session summaries still being written so the digest is written once.
     pub(super) fn pump_digest(&mut self, cx: &mut Context<Self>) {
         if self.first_run || !self.summaries_ready {
