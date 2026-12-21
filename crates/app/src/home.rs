@@ -1,9 +1,10 @@
 //! The home view: a sidebar of filters and a feed of sessions, newest first,
 //! with type-to-search over everything.
 
-mod activity;
+pub(crate) mod activity;
 mod first_run;
 mod reader;
+mod turns;
 
 use crate::app_menu::{
     CopyResume, ExportSession, FindInTranscript, ReadTranscript, Reindex, ShowActivity, ShowSessions,
@@ -11,14 +12,15 @@ use crate::app_menu::{
 };
 use crate::chrome;
 use crate::settings::{self, Settings, Tab};
-use crate::theme::{text, claude_orange, Theme, mono, UI_FONT};
+use crate::heading;
+use crate::theme::{claude_orange, line_up, mono, text, Face, Theme, UI_FONT};
 use crate::ui::{self, OneLine, Reachable};
 use reader::Reading;
 use chrono::{DateTime, Local, TimeZone};
 use gpui::{
-    div, list, prelude::*, px, svg, AnyElement, App, ClipboardItem, Context, Div, FocusHandle,
-    FontWeight, HighlightStyle, Hsla, KeyDownEvent, ListAlignment, ListState, SharedString,
-    StyledText, Window,
+    div, img, list, prelude::*, px, svg, AnyElement, App, ClipboardItem, Context, Div, FocusHandle,
+    FontWeight, HighlightStyle, Hsla, ImageSource, KeyDownEvent, ListAlignment, ListState, Resource, SharedString,
+    StyledText, UnderlineStyle, Window,
 };
 use scrollback_core::search::{Hit, Searcher};
 use scrollback_core::{
@@ -31,21 +33,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the window looks for new or changed sessions.
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// From the edge of the main column to its text: the column's own margin,
+/// and the room the selected session's outline takes around the text.
+const GUTTER: f32 = 52.;
 /// How many summaries are written at once.
 const SUMMARIES_AT_ONCE: usize = 2;
 /// How long to hold off after the provider reports a usage limit.
 const LIMIT_PAUSE: Duration = Duration::from_secs(30 * 60);
-
-/// Read the sessions the index already holds, without looking at the
-/// harnesses again. Instant, and possibly a minute or so behind.
-pub fn load_saved() -> Vec<Session> {
-    let hidden = Config::load().hidden_sources;
-    let mut sessions = Store::open()
-        .and_then(|store| store.sessions(false))
-        .unwrap_or_default();
-    sessions.retain(|s| !hidden.iter().any(|slug| slug == s.origin.slug()));
-    sessions
-}
 
 /// Refresh the index and read every session from it.
 pub fn load() -> (Vec<Session>, SharedString) {
@@ -80,7 +74,9 @@ enum View {
 }
 
 enum Row {
-    Header(SharedString),
+    /// A day, a search, or the messages found: its words, which of its
+    /// letters are in pixels, and what is under it.
+    Header { text: SharedString, pixels: Vec<Range<usize>>, count: String },
     /// An index into `Home::hits`.
     Session(usize),
     /// An index into `Home::message_hits`.
@@ -118,6 +114,8 @@ pub struct Home {
     notice: Option<String>,
     /// Whether the window is too narrow for the search box's key hints.
     narrow: bool,
+    /// The window's width, for laying out what has to fit it exactly.
+    width: f32,
     /// Whether the search caret is in the lit half of its blink.
     caret_lit: bool,
     /// When a key last changed the search, so the caret stays lit while typing.
@@ -133,6 +131,13 @@ pub struct Home {
     range_days: u32,
     /// Totals for that period, worked out when the activity view is showing.
     activity: Activity,
+    /// Time, cost and tokens for the same period.
+    usage: scrollback_core::usage::Usage,
+    /// What its chart and lists measure, and how it is split.
+    measure: scrollback_core::usage::Measure,
+    split: scrollback_core::usage::Split,
+    /// The bar of the chart the pointer is over.
+    hovered_bar: Option<usize>,
     /// The paragraph saved for that period, which may be out of date.
     digest: Option<Digest>,
     digest_busy: bool,
@@ -195,6 +200,7 @@ impl Home {
             menu_open: chrome::open_at_launch(),
             notice: None,
             narrow: false,
+            width: 1180.,
             caret_lit: true,
             typed_at: Instant::now(),
             window_active: true,
@@ -203,6 +209,10 @@ impl Home {
             view: View::Sessions,
             range_days: activity::RANGES[0],
             activity: Activity::default(),
+            usage: Default::default(),
+            measure: Default::default(),
+            split: Default::default(),
+            hovered_bar: None,
             digest: None,
             digest_busy: false,
             digest_failed: None,
@@ -350,20 +360,37 @@ impl Home {
         self.rows.clear();
         let mut last_day = String::new();
         if !grouped_by_day && !self.hits.is_empty() {
-            self.rows.push(Row::Header("SESSIONS".into()));
+            let query = self.query.trim().to_string();
+            self.rows.push(Row::Header {
+                pixels: std::iter::once(0..query.len()).collect(),
+                text: query.into(),
+                count: counted(self.hits.len(), "session"),
+            });
         }
         for (i, hit) in self.hits.iter().enumerate() {
             if grouped_by_day {
                 let day = day_label(self.sessions[hit.index].updated_ms);
                 if day != last_day {
-                    self.rows.push(Row::Header(day.to_uppercase().into()));
+                    let sessions = self.hits[i..]
+                        .iter()
+                        .take_while(|hit| day_label(self.sessions[hit.index].updated_ms) == day)
+                        .count();
+                    self.rows.push(Row::Header {
+                        pixels: heading::some_letters(&day, heading::share_for_day(&day)),
+                        text: day.clone().into(),
+                        count: counted(sessions, "session"),
+                    });
                     last_day = day;
                 }
             }
             self.rows.push(Row::Session(i));
         }
         if !self.message_hits.is_empty() {
-            self.rows.push(Row::Header("IN MESSAGES".into()));
+            self.rows.push(Row::Header {
+                pixels: heading::some_letters("In messages", 0.3),
+                text: "In messages".into(),
+                count: counted(self.message_hits.len(), "message"),
+            });
             self.rows
                 .extend((0..self.message_hits.len()).map(Row::Message));
         }
@@ -387,7 +414,7 @@ impl Home {
         self.rows.iter().position(|row| match row {
             Row::Session(hit) => *hit == selection,
             Row::Message(hit) => *hit + sessions == selection,
-            Row::Header(_) => false,
+            Row::Header { .. } => false,
         })
     }
 
@@ -712,9 +739,9 @@ impl Home {
             match keystroke.key.as_str() {
                 "escape" | "left" => self.close_transcript(cx),
                 "enter" => self.copy_resume(cx),
-                "]" => self.move_step(1, cx),
-                "[" => self.move_step(-1, cx),
-                "o" if !mods.secondary() => self.toggle_current_step(cx),
+                "]" => self.move_prompt(1, cx),
+                "[" => self.move_prompt(-1, cx),
+                "o" if !mods.secondary() => self.toggle_current_turn(cx),
                 _ => {}
             }
             return;
@@ -789,13 +816,6 @@ impl Home {
     }
 
     fn sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let view_icon = |path: &'static str, active: bool| {
-            svg()
-                .path(path)
-                .size(px(16.))
-                .flex_shrink_0()
-                .text_color(if active { t.ink } else { t.ink2 })
-        };
         let on_sessions = self.view == View::Sessions;
         let views = div()
             .flex()
@@ -805,14 +825,12 @@ impl Home {
                 nav_row(t, on_sessions)
                     .id("view-sessions")
                     .on_click(cx.listener(|this, _, _, cx| this.show_sessions(cx)))
-                    .child(view_icon("view-sessions.svg", on_sessions))
                     .child("Sessions"),
             )
             .child(
                 nav_row(t, !on_sessions)
                     .id("view-activity")
                     .on_click(cx.listener(|this, _, _, cx| this.show_activity(cx)))
-                    .child(view_icon("view-activity.svg", !on_sessions))
                     .child("Activity"),
             );
 
@@ -836,9 +854,12 @@ impl Home {
                         this.pump_digest(cx);
                         cx.notify();
                     }))
-                    .child(logo(origin, t, 16.))
+                    .child(match active {
+                        true => logo_on_accent(origin, t, 16.),
+                        false => logo(origin, t, 16.),
+                    })
                     .child(div().flex_1().min_w(px(0.)).one_line().child(origin.name()))
-                    .child(count_badge(count, t)),
+                    .child(count_badge(count, active, t)),
             );
         }
 
@@ -870,7 +891,7 @@ impl Home {
                         cx.notify();
                     }))
                     .child(div().flex_1().min_w(px(0.)).one_line().child(name))
-                    .child(count_badge(count, t)),
+                    .child(count_badge(count, active, t)),
             );
         }
 
@@ -889,12 +910,7 @@ impl Home {
             .bg(t.rail)
             .border_r_1()
             .border_color(t.line)
-            .child(
-                div()
-                    .px(px(10.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Scrollback"),
-            )
+            .child(ui::wordmark(t).px(px(10.)))
             .child(views)
             // The lists scroll on their own, so the settings and status
             // below stay in view however many sources and projects there are.
@@ -918,7 +934,7 @@ impl Home {
                     // In the sidebar's own margin, clear of the counts.
                     .children(ui::scrollbar(&self.sidebar_scroll, t).map(|bar| bar.right(px(-7.)))),
             )
-            .child(
+            .child(div().flex().flex_col().gap(px(2.)).child(
                 nav_row(t, false)
                     .id("open-settings")
                     .on_click(cx.listener(|_, _, _, cx| settings::open(cx, Tab::General)))
@@ -933,7 +949,7 @@ impl Home {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_summarize(cx)))
                     .child(div().flex_1().child("Summarise automatically"))
                     .child(trailing(if self.config.auto_summarize { "on" } else { "off" }, t)),
-            )
+            ))
             .child(
                 div()
                     .px(px(10.))
@@ -993,7 +1009,7 @@ impl Home {
         // It blinks, holds steady while keys are arriving, and is hidden in
         // a window that does not have the keyboard.
         let lit = self.window_active && (self.caret_lit || self.typed_at.elapsed() < ui::CARET_BLINK);
-        let text = ui::search_field(
+        let field = ui::search_field(
             &self.query,
             "Search sessions, projects and messages",
             lit,
@@ -1004,18 +1020,16 @@ impl Home {
             let fill = t.fill;
             div()
                 .id("clear-filters")
-                    .reachable(t)
+                .reachable(t)
                 .flex_shrink_0()
                 .h(px(26.))
                 .px(px(9.))
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                // The box is rounded 10 and pads the chip by 7.
-                .rounded(px(3.))
-                .bg(t.raise)
+                .rounded(px(8.))
                 .border_1()
-                .border_color(t.line)
+                .border_color(t.edge)
                 .text_size(px(text::CAPTION))
                 .text_color(t.ink2)
                 .cursor_pointer()
@@ -1026,50 +1040,44 @@ impl Home {
         });
         // In a narrow window the hints give way to what is being typed.
         let hint = if searching && self.narrow {
-            format!("{} sessions · {} messages", self.hits.len(), self.message_hits.len())
+            format!(
+                "{} · {}",
+                counted(self.hits.len(), "session"),
+                counted(self.message_hits.len(), "message")
+            )
         } else if self.narrow {
             String::new()
         } else if searching {
             format!(
-                "{} sessions · {} messages · {:.1?}   {} expand",
-                self.hits.len(),
-                self.message_hits.len(),
+                "{} · {} · {:.1?}   {} expand",
+                counted(self.hits.len(), "session"),
+                counted(self.message_hits.len(), "message"),
                 self.search_time,
                 ui::shifted("space")
             )
         } else {
-            format!(
-                "↑↓ move   → read   ↵ copy resume   {} summarise   {} activity",
-                ui::shortcut("S"),
-                ui::shortcut("2")
-            )
+            "↑↓ move   → read   ↵ copy resume".to_string()
         };
         div().w_full().flex().justify_center().child(
             div()
                 .w_full()
                 .max_w(px(924.))
-                .px(px(32.))
-                .pt(px(14.))
-                .pb(px(8.))
+                .px(px(GUTTER))
+                .pt(px(6.))
                 .child(
                     div()
-                        .h(px(40.))
-                        .px(px(14.))
-                        .rounded(px(10.))
-                        .bg(t.fill)
+                        .h(px(44.))
+                        .border_b_1()
+                        .border_color(t.ink)
+                        .text_size(px(text::LEAD))
                         .flex()
                         .items_center()
                         .gap(px(12.))
                         .children(filter)
-                        .child(div().flex_1().min_w(px(0.)).child(text))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(mono())
-                                .text_size(px(text::CAPTION))
-                                .text_color(t.ink3)
-                                .child(hint),
-                        ),
+                        // The caret stands in the margin, so the words start
+                        // where the headings under them do.
+                        .child(div().flex_1().min_w(px(0.)).ml(px(-3.)).child(field))
+                        .child(ui::small_mono(text::LEAD, t).flex_shrink_0().child(hint)),
                 ),
         )
     }
@@ -1078,11 +1086,10 @@ impl Home {
         let t = Theme::for_appearance(window.appearance());
         let content = match self.rows.get(ix) {
             None => div().into_any_element(),
-            Some(Row::Header(text)) => div()
-                .px(px(20.))
-                .pt(px(22.))
-                .pb(px(8.))
-                .child(label(text.clone(), &t))
+            Some(Row::Header { text, pixels, count }) => day_heading(text, pixels, count, &t)
+                .mx(px(20.))
+                .mt(px(if ix == 0 { 30. } else { 40. }))
+                .mb(px(if self.query.trim().is_empty() { 4. } else { 12. }))
                 .into_any_element(),
             Some(Row::Message(hit)) => self.message_row(*hit, ix, &t, cx).into_any_element(),
             Some(Row::Session(hit)) => {
@@ -1100,7 +1107,7 @@ impl Home {
             .w_full()
             .flex()
             .justify_center()
-            .child(div().w_full().max_w(px(924.)).px(px(32.)).child(content))
+            .child(div().w_full().min_w(px(0.)).max_w(px(924.)).px(px(32.)).child(content))
             .into_any_element()
     }
 
@@ -1195,14 +1202,7 @@ impl Home {
         let hit = &self.message_hits[i];
         let selection = self.hits.len() + i;
         let selected = self.selected == Some(selection);
-        let fill = t.fill;
-        let highlight = HighlightStyle {
-            // Marked with weight and a tint; the accent colour itself is
-            // kept for things that can be acted on.
-            font_weight: Some(FontWeight::BOLD),
-            background_color: Some(t.accent.opacity(0.18)),
-            ..Default::default()
-        };
+        let highlight = match_style(t);
         let text = StyledText::new(SharedString::from(hit.snippet.clone()))
             .with_highlights(hit.matches.iter().cloned().map(|range| (range, highlight)));
 
@@ -1230,27 +1230,26 @@ impl Home {
 
         div()
             .id(("message", ix))
-            .flex()
-            .gap(px(20.))
-            .px(px(20.))
-            .py(px(10.))
-            .rounded(px(10.))
+            .px(px(19.))
+            .border_1()
+            .rounded(px(12.))
+            .border_color(if selected { t.accent } else { t.accent.opacity(0.) })
             .cursor_pointer()
-            .when(selected, |el| el.bg(fill))
-            .hover(move |style| style.bg(fill))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select(selection, cx);
                 this.open_transcript(cx);
             }))
+            .child(div()
+            .flex()
+            .gap(px(20.))
+            .py(px(12.))
+            .border_b_1()
+            .border_color(if selected { t.line.opacity(0.) } else { t.line })
             .child(
                 div()
                     .w(px(44.))
                     .flex_shrink_0()
-                    .pt(px(2.))
-                    .font_family(mono())
-                    .text_size(px(text::CAPTION))
-                    .text_color(t.ink3)
-                    .child(if hit.from_user { "you" } else { "agent" }),
+                    .child(ui::small_mono(text::BODY, t).child(if hit.from_user { "you" } else { "agent" })),
             )
             .child(
                 div()
@@ -1261,7 +1260,7 @@ impl Home {
                     .gap(px(4.))
                     .child(div().text_color(t.ink2).line_clamp(3).text_ellipsis().child(text))
                     .child(origin),
-            )
+            ))
     }
 
     /// One unselected session: time, title, a line or two about it, and facts.
@@ -1276,27 +1275,26 @@ impl Home {
             .map(|summary| summary.summary.clone())
             .unwrap_or_default();
         let selected = self.selected == Some(hit);
-        let fill = t.fill;
         div()
             .id(("session", ix))
+            .group("session")
+            .px(px(19.))
+            .border_1()
+            .rounded(px(12.))
+            .border_color(if selected { t.accent } else { t.accent.opacity(0.) })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.select(hit, cx)))
+            .child(div()
             .flex()
             .gap(px(20.))
-            .px(px(20.))
-            .py(px(12.))
-            .rounded(px(10.))
-            .when(selected, |el| el.bg(fill))
-            .cursor_pointer()
-            .hover(|style| style.bg(t.fill.opacity(0.5)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(hit, cx)))
+            .py(px(13.))
+            .border_b_1()
+            .border_color(if selected { t.line.opacity(0.) } else { t.line })
             .child(
                 div()
                     .w(px(44.))
                     .flex_shrink_0()
-                    .pt(px(2.))
-                    .font_family(mono())
-                    .text_size(px(text::CAPTION))
-                    .text_color(t.ink3)
-                    .child(clock(session.updated_ms)),
+                    .child(ui::small_mono(text::LEAD, t).child(clock(session.updated_ms))),
             )
             .child(
                 div()
@@ -1317,6 +1315,7 @@ impl Home {
                                     .text_size(px(text::LEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .one_line()
+                                    .group_hover("session", |style| style.underline())
                                     .child(title_text(
                                         session.display_title(),
                                         &found.title_matches,
@@ -1327,14 +1326,18 @@ impl Home {
                                 session
                                     .summary
                                     .as_ref()
-                                    .map(|summary| outcome_mark(summary, false, t)),
+                                    .map(|summary| {
+                                        outcome_mark(summary, false, t)
+                                            .relative()
+                                            .top(line_up(Face::Ui, text::SMALL, Face::Ui, text::LEAD))
+                                    }),
                             ),
                     )
                     .when(!blurb.is_empty(), |el| {
                         el.child(div().text_color(t.ink2).line_clamp(1).text_ellipsis().child(blurb))
                     })
-                    .child(facts(session, t, false)),
-            )
+                    .child(facts(session, t, false, true)),
+            ))
     }
 
     /// The selected session, lifted into a card with everything known about it.
@@ -1344,6 +1347,16 @@ impl Home {
         let key = session.key();
         let busy = self.busy.contains(&key);
         let copied = self.copied == Some(hit);
+        let searching = !self.query.trim().is_empty();
+        // While searching, the pixel letters are the ones that matched.
+        let title = session.display_title().to_string();
+        let pixels = match searching {
+            true => heading::matched(&title, &found.title_matches),
+            false => {
+                let share = heading::share_for_title(&day_label(session.updated_ms));
+                heading::some_letters(&title, share)
+            }
+        };
 
         let mut card = div()
             .flex_1()
@@ -1357,24 +1370,19 @@ impl Home {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .child(facts(session, t, true))
-                    .children(
-                        session
-                            .summary
-                            .as_ref()
-                            .map(|summary| outcome_mark(summary, false, t)),
-                    ),
+                    // The heading above says the day; a search has none.
+                    .child(facts(session, t, searching, true).flex_1().min_w(px(0.)))
+                    .children(session.summary.as_ref().map(|summary| {
+                        outcome_mark(summary, false, t)
+                            .relative()
+                            .top(-line_up(Face::Mono, text::CAPTION, Face::Ui, text::SMALL))
+                    })),
             )
             .child(
                 div()
                     .text_size(px(text::HEADLINE))
-                    .line_height(px(27.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title_text(
-                        session.display_title(),
-                        &found.title_matches,
-                        t,
-                    )),
+                    .line_height(px(26.))
+                    .child(heading::mixed(title.clone(), &pixels, t.ink)),
             );
 
         // A glance: what the session was, how it ended, and anything left to
@@ -1427,21 +1435,7 @@ impl Home {
             .gap(px(8.))
             .pt(px(6.))
             .child(
-                div()
-                    .id("copy-resume")
-                    .reachable(t)
-                    .h(px(32.))
-                    .px(px(13.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(t.accent)
-                    .text_color(t.on_accent)
-                    .text_size(px(text::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.9))
-                    .active(|style| style.opacity(0.75))
+                ui::button("copy-resume", true, t)
                     .on_click(cx.listener(|this, _, _, cx| this.copy_resume(cx)))
                     .tooltip(ui::tip(resume_command(session)))
                     .child(if copied {
@@ -1457,45 +1451,17 @@ impl Home {
                     }),
             )
             .child(
-                div()
-                    .id("read-transcript")
-                    .reachable(t)
-                    .h(px(32.))
-                    .px(px(13.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(t.line)
-                    .text_size(px(text::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(t.fill))
-                    .active(|style| style.opacity(0.75))
+                ui::button("read-transcript", false, t)
                     .on_click(cx.listener(|this, _, _, cx| this.open_transcript(cx)))
                     .child("Read transcript"),
             )
             .when(offer_summary, |el| el.child(
-                div()
-                    .id("write-summary")
-                    .reachable(t)
-                    .h(px(32.))
-                    .px(px(13.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(t.line)
-                    .text_size(px(text::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
+                ui::button("write-summary", false, t)
                     // While a summary is being written the button is plainly
                     // not available: dimmed, and it does nothing.
-                    .when(busy, |el| el.text_color(t.ink3).opacity(0.6))
+                    .when(busy, |el| el.text_color(t.ink3).opacity(0.6).cursor_default())
                     .when(!busy, |el| {
-                        el.cursor_pointer()
-                            .hover(|style| style.bg(t.fill))
-                            .active(|style| style.opacity(0.75))
-                            .on_click(cx.listener(|this, _, _, cx| this.summarize_selected(cx)))
+                        el.on_click(cx.listener(|this, _, _, cx| this.summarize_selected(cx)))
                     })
                     .child(summary_action),
             ));
@@ -1519,21 +1485,21 @@ impl Home {
         }
         // The same gutter the rows around it have, with the time in it, so
         // the title keeps its place as the selection moves.
-        div().py(px(8.)).child(
+        div().py(px(14.)).child(
             div()
                 .flex()
                 .gap(px(20.))
-                .pl(px(20.))
-                .pr(px(30.))
-                .py(px(20.))
-                .rounded(px(14.))
-                .bg(t.raise)
-                .shadow(t.card_shadow.clone())
+                .pl(px(19.))
+                .pr(px(19.))
+                .pt(px(20.))
+                .pb(px(22.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.accent)
                 .child(
                     div()
                         .w(px(44.))
                         .flex_shrink_0()
-                        .pt(px(1.))
                         .font_family(mono())
                         .text_size(px(text::CAPTION))
                         .text_color(t.ink3)
@@ -1547,7 +1513,9 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
+        crate::theme::set_scale(window.scale_factor());
         self.narrow = window.viewport_size().width < px(1040.);
+        self.width = f32::from(window.viewport_size().width);
         ui::settle(
             &[&self.sidebar_scroll, &self.activity_scroll, &self.first_run_scroll],
             &self.measured,
@@ -1587,7 +1555,6 @@ impl Render for Home {
                     (None, _) => "Nothing matches. Press esc to clear.".to_string(),
                 }
             };
-            let fill = t.fill;
             div()
                 .size_full()
                 .flex()
@@ -1598,21 +1565,7 @@ impl Render for Home {
                 .text_color(t.ink3)
                 .child(message)
                 .children(filtered.is_some().then(|| {
-                    div()
-                        .id("search-everywhere")
-                    .reachable(&t)
-                        .h(px(34.))
-                        .px(px(14.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(t.line)
-                        .text_size(px(text::SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.ink)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(fill))
+                    ui::button("search-everywhere", false, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)))
                         .child("Search everywhere")
                 }))
@@ -1626,6 +1579,7 @@ impl Render for Home {
             .into_any_element()
         };
 
+        self.settle_reader(window, cx);
         let bar = chrome::bar("Scrollback", true, self.menu_open, window, cx, &t);
         let body = div()
             .flex_1()
@@ -1639,7 +1593,8 @@ impl Render for Home {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .pt(px(28.))
+                    // The conversation has a bar of its own across the top.
+                    .when(self.reading.is_none(), |el| el.pt(px(28.)))
                     .when(self.reading.is_some(), |el| el.child(self.reader(&t, cx)))
                     .when(self.reading.is_none() && self.view == View::Activity, |el| {
                         el.child(self.activity_view(&t, cx))
@@ -1676,57 +1631,131 @@ impl chrome::Menus for Home {
     }
 }
 
+/// What a list or a figure is, small and quiet above it.
 pub(crate) fn label(text: impl Into<SharedString>, t: &Theme) -> Div {
-    let text: SharedString = text.into();
     div()
         .pb(px(6.))
+        .font_family(mono())
         .text_size(px(text::CAPTION))
-        .font_weight(FontWeight::MEDIUM)
         .text_color(t.ink3)
-        .child(SharedString::from(text.to_uppercase()))
+        .child(text.into())
 }
 
-pub(super) enum Marker {
-    None,
-    Number,
-    Dash,
+/// "1 session", "3 sessions".
+pub(crate) fn counted(n: usize, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
 }
 
-/// One labelled column of the summary: a heading and its lines.
-pub(super) fn section(title: &'static str, lines: &[String], marker: Marker, t: &Theme) -> Div {
-    let mut column = div()
-        .flex_1()
-        .min_w(px(0.))
+/// A day's heading, with how many sessions it has at the right and a rule
+/// under both.
+fn day_heading(text: &SharedString, pixels: &[Range<usize>], count: &str, t: &Theme) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .gap(px(20.))
+        .pb(px(10.))
+        .border_b_1()
+        .border_color(t.line)
+        .line_height(px(32.))
+        .child(
+            div()
+                .min_w(px(0.))
+                .one_line()
+                .text_size(px(text::DISPLAY))
+                .child(heading::mixed(text.clone(), pixels, t.ink)),
+        )
+        .child(
+            div()
+                .relative()
+                .top(line_up(Face::Mono, text::CAPTION, Face::Show, text::DISPLAY))
+                .flex_shrink_0()
+                .font_family(mono())
+                .text_size(px(text::CAPTION))
+                .text_color(t.ink3)
+                .child(count.to_string()),
+        )
+}
+
+/// An outlined box of rows: what it lists, and what its figures are.
+pub(crate) fn boxed(title: impl Into<SharedString>, about: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .px(px(18.))
+        .border_1()
+        .border_color(t.edge)
+        .rounded(px(12.))
+        .child(
+            div()
+                .mx(px(-18.))
+                .px(px(18.))
+                .py(px(10.))
+                .flex()
+                .justify_between()
+                .border_b_1()
+                .border_color(t.line)
+                .font_family(mono())
+                .text_size(px(text::CAPTION))
+                .child(title.into())
+                .child(div().text_color(t.ink3).child(about.into())),
+        )
+}
+
+/// Headline figures in a row, ruled off from each other. The units in a
+/// figure are in pixels.
+pub(crate) fn figures(
+    of: Vec<(&'static str, String, Option<String>)>,
+    size: f32,
+    t: &Theme,
+) -> Div {
+    let mut row = div().flex().border_b_1().border_color(t.line);
+    for (i, (name, value, note)) in of.into_iter().enumerate() {
+        let pixels = heading::units(&value);
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .py(px(size * 0.6))
+                .when(i > 0, |el| el.pl(px(16.)).border_l_1().border_color(t.line))
+                .pr(px(8.))
+                .child(div().font_family(mono()).text_size(px(text::CAPTION)).text_color(t.ink3).child(name))
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .text_size(px(size))
+                        .line_height(px(size * 1.25))
+                        .child(heading::mixed(value, &pixels, t.ink)),
+                )
+                .children(note.map(|note| {
+                    div()
+                        .pt(px(3.))
+                        .text_size(px(text::CAPTION))
+                        .line_height(px(17.))
+                        .text_color(t.ink3)
+                        .child(note)
+                })),
+        );
+    }
+    row
+}
+
+/// A heading and a numbered list under it.
+pub(super) fn numbered(title: &'static str, lines: &[String], t: &Theme) -> Div {
+    div()
         .flex()
         .flex_col()
         .gap(px(5.))
-        .child(label(title, t));
-    if lines.is_empty() {
-        return column.child(div().text_color(t.ink3).child("Nothing."));
-    }
-    for (i, line) in lines.iter().enumerate() {
-        let text = div().flex_1().min_w(px(0.)).child(line.clone());
-        column = match marker {
-            Marker::None => column.child(text),
-            Marker::Number | Marker::Dash => column.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .flex_shrink_0()
-                            .text_color(t.ink3)
-                            .child(match marker {
-                                Marker::Number => format!("{}.", i + 1),
-                                _ => "–".to_string(),
-                            }),
-                    )
-                    .child(text),
-            ),
-        };
-    }
-    column
+        .child(label(title, t))
+        .children(lines.iter().enumerate().map(|(i, line)| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().w(px(16.)).flex_shrink_0().text_color(t.ink3).child(format!("{}.", i + 1)))
+                .child(div().flex_1().min_w(px(0.)).child(line.clone()))
+        }))
 }
 
 /// What is left to pick up, at most `shown` of them, one line each.
@@ -1755,34 +1784,6 @@ fn open_ends(lines: &[String], shown: usize, t: &Theme) -> Div {
         );
     }
     list
-}
-
-/// The session's numbers: turns, tool calls, tokens, cost and model.
-pub(super) fn stats(session: &Session, t: &Theme) -> Div {
-    let mut stats = div()
-        .flex()
-        .flex_wrap()
-        .gap_x(px(18.))
-        .gap_y(px(4.))
-        .font_family(mono())
-        .text_size(px(text::CAPTION))
-        .text_color(t.ink3)
-        .child(format!("{} prompts", session.user_turns))
-        .child(format!("{} replies", session.assistant_turns))
-        .child(format!("{} tool calls", session.tool_calls))
-        .child(format!("{} tokens", compact_number(session.tokens())));
-    // Context re-read from the cache on every turn; far larger than the
-    // work itself, so it is shown apart.
-    if session.tokens_cached > 0 {
-        stats = stats.child(format!("{} cached", compact_number(session.tokens_cached)));
-    }
-    if let Some(cost) = session.cost_usd {
-        stats = stats.child(format!("${cost:.2}"));
-    }
-    if let Some(model) = &session.model {
-        stats = stats.child(model.clone());
-    }
-    stats
 }
 
 /// How the session ended: a filled, half or empty mark, plus words.
@@ -1820,130 +1821,140 @@ pub(crate) fn nav_row(t: &Theme, active: bool) -> Div {
         .gap(px(10.))
         .h(px(32.))
         .px(px(10.))
-        .rounded(px(7.))
+        .rounded(px(8.))
         .text_size(px(text::SMALL))
-        .text_color(if active { t.ink } else { t.ink2 })
-        // The fill alone is too faint a mark, so the current row also
-        // carries a bar of the accent colour and heavier text.
-        .border_l_2()
-        .border_color(if active { t.accent } else { t.accent.opacity(0.) })
-        .when(active, |el| el.bg(fill).font_weight(FontWeight::MEDIUM))
         .cursor_pointer()
-        .hover(move |style| style.bg(fill))
+        .when(active, |el| el.bg(t.accent).text_color(t.on_accent))
+        .when(!active, |el| el.text_color(t.ink).hover(move |style| style.bg(fill)))
 }
 
-fn count_badge(count: usize, t: &Theme) -> Div {
-    trailing(count.to_string(), t)
+fn count_badge(count: usize, active: bool, t: &Theme) -> Div {
+    trailing(count.to_string(), t).when(active, |el| el.text_color(t.on_accent))
 }
 
 /// What sits at the right end of a sidebar row: a count, a shortcut, or a
 /// setting's state. Every row ends its text at the same edge, so these
-/// read as one column.
+/// read as one column, and on the same baseline as the row's name.
 fn trailing(text: impl Into<SharedString>, t: &Theme) -> Div {
-    div()
+    ui::small_mono(text::SMALL, t)
         .flex_shrink_0()
         .flex()
         .justify_end()
-        .font_family(mono())
-        .text_size(px(text::CAPTION))
-        .text_color(t.ink3)
         .child(text.into())
 }
 
+/// How a source's mark is drawn.
+enum Logo {
+    /// In one colour: the text's, or its own.
+    Plain(&'static str, Option<Hsla>),
+    /// Cut out of a rounded tile of the text's colour.
+    Tile(&'static str),
+    /// White on a tile of its own colour.
+    App(&'static str, Hsla),
+    /// As a picture.
+    Picture(&'static str),
+}
+
+fn logo_of(origin: Origin) -> Logo {
+    match origin {
+        Origin::ClaudeCode => Logo::Plain("claude-code.svg", Some(claude_orange())),
+        Origin::ClaudeDesktop => Logo::App("claude.svg", claude_orange()),
+        Origin::Codex => Logo::Plain("codex.svg", None),
+        Origin::CodexDesktop => Logo::Plain("openai.svg", None),
+        Origin::OpenCode => Logo::Plain("opencode.svg", None),
+        Origin::Pi => Logo::Plain("pi.svg", None),
+        Origin::Cursor => Logo::Plain("cursor.svg", None),
+        Origin::Fx => Logo::Tile("fx.svg"),
+        Origin::Grok => Logo::Plain("grok.svg", None),
+        Origin::Hermes => Logo::Picture("hermes.png"),
+        Origin::Copilot | Origin::CopilotChat => Logo::Plain("copilot.svg", None),
+        Origin::T3Code => Logo::Plain("t3.svg", None),
+        Origin::Paseo => Logo::Tile("paseo.svg"),
+    }
+}
+
+/// A logo on the accent colour, where the current row of a list is. It takes
+/// the colour of the row's text, as its own might not show there.
+fn logo_on_accent(origin: Origin, t: &Theme, size: f32) -> AnyElement {
+    let on = Theme { ink: t.on_accent, bg: t.accent, ..t.clone() };
+    match logo_of(origin) {
+        Logo::Plain(path, _) => mark(path, size, on.ink).into_any_element(),
+        _ => logo(origin, &on, size),
+    }
+}
+
 pub(crate) fn logo(origin: Origin, t: &Theme, size: f32) -> AnyElement {
-    let (path, color): (&'static str, Hsla) = match origin {
-        Origin::ClaudeCode => ("claude-code.svg", claude_orange()),
-        Origin::ClaudeDesktop => ("claude.svg", claude_orange()),
-        Origin::Codex => ("codex.svg", t.ink),
-        Origin::CodexDesktop => ("openai.svg", t.ink),
-        Origin::OpenCode => ("opencode.svg", t.ink),
-        Origin::Pi => ("pi.svg", t.ink),
-        Origin::Cursor => ("cursor.svg", t.ink),
-        Origin::T3Code => ("t3.svg", t.ink),
-        // Sources without a drawn mark get their initial in a small tile.
-        other => return initial(other.name(), t, size).into_any_element(),
+    let tile = |color: Hsla| {
+        div()
+            .size(px(size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(size * 0.22))
+            .bg(color)
     };
-    svg()
-        .path(path)
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(color)
-        .into_any_element()
+    match logo_of(origin) {
+        Logo::Plain(path, own) => mark(path, size, own.unwrap_or(t.ink)).into_any_element(),
+        Logo::Tile(path) => tile(t.ink).child(mark(path, size, t.bg)).into_any_element(),
+        Logo::App(path, color) => tile(color).child(mark(path, size * 0.7, gpui::white())).into_any_element(),
+        Logo::Picture(path) => {
+            // Said to be built in: a bare name is taken for a web address.
+            let picture = ImageSource::Resource(Resource::Embedded(path.into()));
+            img(picture).size(px(size)).flex_shrink_0().into_any_element()
+        }
+    }
 }
 
-/// A source's initial in a rounded tile, the size of a logo.
-fn initial(name: &str, t: &Theme, size: f32) -> Div {
-    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+fn mark(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
+    svg().path(path).size(px(size)).flex_shrink_0().text_color(color)
+}
+
+/// The line of small facts under a session: source, project, how long, when
+/// if asked, and branch. In `columns` each has a fixed width, so that a list
+/// of sessions lines up.
+pub(crate) fn facts(session: &Session, t: &Theme, with_time: bool, columns: bool) -> Div {
+    let cell = |wide: f32, text: String| {
+        let cell = div().flex_shrink_0().max_w(px(wide)).one_line().child(text);
+        if columns { cell.w(px(wide)) } else { cell }
+    };
+    let length = match session.duration_ms() {
+        ..60_000 => "<1 min".to_string(),
+        ms => duration_label(ms),
+    };
+    // A detached checkout reports its branch as HEAD, which says nothing.
+    let branch = session.branch.as_deref().filter(|b| !b.is_empty() && *b != "HEAD");
     div()
-        .size(px(size))
-        .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_center()
-        .rounded(px(size * 0.28))
-        .bg(t.ink)
-        .text_color(t.bg)
-        .font_family(UI_FONT)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(size * 0.72))
-        .line_height(px(size))
-        .child(letter)
-}
-
-/// The line of small facts under a session: harness, project, branch, time.
-pub(crate) fn facts(session: &Session, t: &Theme, with_time: bool) -> Div {
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
+        .gap(px(14.))
         .font_family(mono())
         .text_size(px(text::CAPTION))
         .text_color(t.ink3)
         .child(logo(session.origin, t, 14.))
-        .child(session.origin.name());
-    if !session.project().is_empty() {
-        row = row.child(session.project().to_string());
-    }
-    // A detached checkout reports its branch as HEAD, which says nothing.
-    if let Some(branch) = session
-        .branch
-        .as_deref()
-        .filter(|b| !b.is_empty() && *b != "HEAD")
-    {
-        row = row.child(div().min_w(px(0.)).one_line().child(branch.to_string()));
-    }
-    if with_time {
-        row = row.child(format!(
-            "{} {}",
-            day_label(session.updated_ms).to_lowercase(),
-            clock(session.updated_ms)
-        ));
-    }
-    row.child(duration_label(session.duration_ms()))
+        .child(cell(82., session.origin.name().to_string()))
+        .child(cell(92., session.project().to_string()))
+        .child(cell(76., length))
+        .when(with_time, |el| {
+            let day = day_label(session.updated_ms).to_lowercase();
+            el.child(div().flex_shrink_0().child(format!("{day} {}", clock(session.updated_ms))))
+        })
+        .child(div().flex_1().min_w(px(0.)).one_line().child(branch.unwrap_or_default().to_string()))
 }
 
-/// The title with fuzzy-matched characters picked out in the accent colour.
-fn title_text(title: &str, matches: &[u32], t: &Theme) -> StyledText {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    if !matches.is_empty() {
-        for (char_ix, (byte_ix, ch)) in title.char_indices().enumerate() {
-            if matches.binary_search(&(char_ix as u32)).is_err() {
-                continue;
-            }
-            let end = byte_ix + ch.len_utf8();
-            match ranges.last_mut() {
-                Some(last) if last.end == byte_ix => last.end = end,
-                _ => ranges.push(byte_ix..end),
-            }
-        }
-    }
-    let style = HighlightStyle {
-        font_weight: Some(FontWeight::BOLD),
-        background_color: Some(t.accent.opacity(0.18)),
+/// How text that matched a search is marked: underlined in the accent colour.
+fn match_style(t: &Theme) -> HighlightStyle {
+    HighlightStyle {
+        underline: Some(UnderlineStyle { thickness: px(2.), color: Some(t.accent), wavy: false }),
         ..Default::default()
-    };
+    }
+}
+
+/// The title with the characters that matched the search marked.
+fn title_text(title: &str, matches: &[u32], t: &Theme) -> StyledText {
+    let style = match_style(t);
     StyledText::new(SharedString::from(title.to_string()))
-        .with_highlights(ranges.into_iter().map(|range| (range, style)))
+        .with_highlights(heading::matched(title, matches).into_iter().map(|range| (range, style)))
 }
 
 fn local(ms: i64) -> Option<DateTime<Local>> {

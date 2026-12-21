@@ -6,10 +6,10 @@ mod app_menu;
 mod background;
 mod chrome;
 mod field;
+mod heading;
 mod home;
 mod login;
 mod markdown;
-mod popover;
 mod settings;
 mod theme;
 mod tray;
@@ -35,14 +35,20 @@ impl AssetSource for Assets {
             "outcome-done.svg" => Some(include_bytes!("../assets/outcome-done.svg")),
             "outcome-partial.svg" => Some(include_bytes!("../assets/outcome-partial.svg")),
             "outcome-stalled.svg" => Some(include_bytes!("../assets/outcome-stalled.svg")),
-            "view-sessions.svg" => Some(include_bytes!("../assets/view-sessions.svg")),
-            "view-activity.svg" => Some(include_bytes!("../assets/view-activity.svg")),
             "check.svg" => Some(include_bytes!("../assets/check.svg")),
             "mark.svg" => Some(include_bytes!("../assets/mark.svg")),
             "search.svg" => Some(include_bytes!("../assets/search.svg")),
             "claude.svg" => Some(include_bytes!("../assets/claude.svg")),
             "openai.svg" => Some(include_bytes!("../assets/openai.svg")),
             "cursor.svg" => Some(include_bytes!("../assets/cursor.svg")),
+            "copilot.svg" => Some(include_bytes!("../assets/copilot.svg")),
+            "fx.svg" => Some(include_bytes!("../assets/fx.svg")),
+            "grok.svg" => Some(include_bytes!("../assets/grok.svg")),
+            "hermes.png" => Some(include_bytes!("../assets/hermes.png")),
+            "paseo.svg" => Some(include_bytes!("../assets/paseo.svg")),
+            "back.svg" => Some(include_bytes!("../assets/back.svg")),
+            "chevron.svg" => Some(include_bytes!("../assets/chevron.svg")),
+            "chevron-down.svg" => Some(include_bytes!("../assets/chevron-down.svg")),
             "t3.svg" => Some(include_bytes!("../assets/t3.svg")),
             _ => None,
         };
@@ -143,7 +149,6 @@ fn main() {
         theme::choose_fonts(cx);
         settings::install(cx);
         app_menu::install(cx);
-        popover::install(cx);
         cx.set_global(MainWindow(None));
 
         // With the icon in the menu bar the app outlives its window. Without
@@ -200,32 +205,10 @@ fn main() {
             .detach();
         }
 
-        // Development aid: `SCROLLBACK_DEV_POPOVER=1` opens the popover at
-        // launch, under the menu bar icon when there is one.
-        let with_popover = std::env::var_os("SCROLLBACK_DEV_POPOVER").is_some();
-        if with_popover {
-            cx.spawn(async move |cx| {
-                // The icon takes a moment to find its place in the menu bar.
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(400))
-                    .await;
-                cx.update(|cx| {
-                    let icon = tray::rect(cx);
-                    eprintln!("menu bar icon at {icon:?}");
-                    let started = std::time::Instant::now();
-                    popover::toggle(icon, cx);
-                    eprintln!("popover opened in {:.1?}", started.elapsed());
-                })
-                .ok();
-            })
-            .detach();
-        }
-
         // Development aid: `SCROLLBACK_DEV_KEYS="enter r u n"` presses those
         // keys through a window's own key handling shortly after launch and
         // logs what its view holds after each, so typing can be checked in a
-        // window that never takes the keyboard. With the popover open, the
-        // keys go to it instead of the session window.
+        // window that never takes the keyboard.
         if let Ok(keys) = std::env::var("SCROLLBACK_DEV_KEYS") {
             cx.spawn(async move |cx| {
                 cx.background_executor()
@@ -236,19 +219,12 @@ fn main() {
                         eprintln!("key {key}: not a key");
                         continue;
                     };
-                    let panel = cx.update(|cx| popover::window(cx)).ok().flatten();
-                    let target: gpui::AnyWindowHandle = match panel.filter(|_| with_popover) {
-                        Some(panel) => panel.into(),
-                        None => opened.into(),
-                    };
                     let handled = cx
-                        .update_window(target, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+                        .update_window(opened.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx))
                         .unwrap_or(false);
-                    let state = match panel.filter(|_| with_popover) {
-                        Some(panel) => panel.read_with(cx, |panel, _| panel.dev_state()),
-                        None => opened.read_with(cx, |home, _| home.dev_state()),
-                    }
-                    .unwrap_or_else(|_| "window closed".to_string());
+                    let state = opened
+                        .read_with(cx, |home, _| home.dev_state())
+                        .unwrap_or_else(|_| "window closed".to_string());
                     // Whether the keyboard is on the window itself or has
                     // moved to one of its controls.
                     let home_focus = opened.read_with(cx, |home, _| home.focus.clone()).ok();

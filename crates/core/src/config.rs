@@ -62,10 +62,12 @@ pub struct Config {
     /// by `Harness` slug.
     #[serde(default)]
     pub folders: BTreeMap<String, String>,
-    /// Show the icon in the menu bar, and keep running there when the
-    /// window is closed.
-    #[serde(default = "yes")]
-    pub menu_bar_icon: bool,
+    /// Show a small menu in the menu bar, and keep running there when the
+    /// window is closed. Off unless asked for. Versions up to 0.1.3 had a
+    /// larger panel there, on for everyone, saved as `menu_bar_icon`; this
+    /// has its own name so that it starts off for them too.
+    #[serde(default)]
+    pub menu_bar_menu: bool,
 }
 
 fn yes() -> bool {
@@ -102,7 +104,7 @@ impl Default for Config {
             theme: system(),
             hidden_sources: Vec::new(),
             folders: BTreeMap::new(),
-            menu_bar_icon: true,
+            menu_bar_menu: false,
         }
     }
 }
@@ -183,6 +185,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_bar_starts_off_even_where_the_old_panel_was_on() {
+        let config: Config = serde_json::from_str(r#"{"onboarded": true, "menu_bar_icon": true}"#).unwrap();
+        assert!(!config.menu_bar_menu);
+        assert!(!Config::default().menu_bar_menu);
+    }
 
     #[test]
     fn an_unknown_value_costs_only_its_own_setting() {

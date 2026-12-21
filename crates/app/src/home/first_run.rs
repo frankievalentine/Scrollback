@@ -2,10 +2,11 @@
 //! summaries are written unasked, and the most recent sessions as a first
 //! look. Nothing is summarised until this screen has been answered.
 
-use super::{facts, label, logo, Home};
-use crate::theme::{text, Theme, mono};
+use super::{counted, facts, label, logo, Home};
+use crate::heading;
+use crate::theme::{text, Theme};
 use crate::ui::{self, OneLine, Reachable};
-use gpui::{div, prelude::*, px, svg, Context, Div, FontWeight, KeyDownEvent, SharedString};
+use gpui::{div, prelude::*, px, Context, Div, FontWeight, KeyDownEvent, SharedString};
 use scrollback_core::{sources, Harness, Origin};
 
 const RECENT_SHOWN: usize = 4;
@@ -99,17 +100,14 @@ impl Home {
         // the list stays short however many are supported.
         let mut harnesses = div().flex().flex_col();
         let rows: Vec<&Found> = found.iter().filter(|f| f.present).collect();
-        let last = rows.len().saturating_sub(1);
-        for (i, f) in rows.iter().enumerate() {
-            harnesses = harnesses.child(
-                harness_row(f, t).when(i < last, |el| el.border_b_1().border_color(t.line)),
-            );
+        for f in rows {
+            harnesses = harnesses.child(harness_row(f, t));
         }
         let missing: Vec<&str> = found.iter().filter(|f| !f.present).map(|f| f.origin.name()).collect();
         if !missing.is_empty() {
             harnesses = harnesses.child(
                 div()
-                    .pt(px(10.))
+                    .pt(px(14.))
                     .text_size(px(text::SMALL))
                     .text_color(t.ink3)
                     .child(format!("Also looked for, and did not find: {}.", missing.join(", "))),
@@ -166,8 +164,7 @@ impl Home {
                         .py(px(2.))
                         .mx(px(-8.))
                         .rounded(px(6.))
-                        .text_color(t.accent)
-                        .font_weight(FontWeight::MEDIUM)
+                        .underline()
                         .cursor_pointer()
                         .hover(move |style| style.bg(fill))
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -183,20 +180,7 @@ impl Home {
             .items_center()
             .gap(px(14.))
             .child(
-                div()
-                    .id("open-scrollback")
-                    .reachable(t)
-                    .h(px(40.))
-                    .px(px(18.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(t.accent)
-                    .text_color(t.on_accent)
-                    .text_size(px(text::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.9))
+                ui::button("open-scrollback", true, t)
                     .on_click(cx.listener(|this, _, _, cx| this.finish_first_run(cx)))
                     .child("Open Scrollback"),
             )
@@ -207,38 +191,20 @@ impl Home {
                     .child("You can change this later from the sidebar."),
             );
 
-        let left = div()
-            .flex_1()
-            .min_w(px(400.))
-            .flex()
-            .flex_col()
-            .gap(px(26.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(text::DISPLAY))
-                            .line_height(px(32.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(text::LEAD))
-                            .line_height(px(22.))
-                            .text_color(t.ink2)
-                            .child(
-                                "Scrollback reads the session files where they already are \
-                                 and keeps its index on this computer. It never writes to them.",
-                            ),
-                    ),
-            )
-            .child(harnesses)
-            .child(choice)
-            .child(open);
+        let column = || div().flex_1().min_w(px(340.)).flex().flex_col();
+        let left = column().child(harnesses).child(
+            div()
+                .pt(px(18.))
+                .text_size(px(text::LEAD))
+                .line_height(px(23.))
+                .text_color(t.ink2)
+                .child(
+                    "Scrollback reads the session files where they already are and keeps its \
+                     index on this computer. It never writes to them.",
+                ),
+        );
+        // What was found is the part of the heading in pixels.
+        let pixels = heading.find(char::is_numeric).map(|at| at..heading.len());
 
         div()
             .size_full()
@@ -246,41 +212,47 @@ impl Home {
             .flex_col()
             .child(
                 // Clear of the window's close, minimise and zoom buttons.
-                div()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .pl(px(88.))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .child(svg().path("mark.svg").size(px(18.)).flex_shrink_0().text_color(t.accent))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Scrollback")),
+                ui::wordmark(t).h(px(46.)).flex_shrink_0().pl(px(88.)),
             )
             .child(
                 div().relative().flex_1().min_h(px(0.)).child(
-                div()
-                    .id("first-run")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.first_run_scroll)
-                    .child(
-                        div().w_full().flex().justify_center().child(
-                            div()
-                                .w_full()
-                                .max_w(px(1120.))
-                                .px(px(32.))
-                                .pt(px(20.))
-                                .pb(px(40.))
-                                .flex()
-                                .flex_wrap()
-                                .items_start()
-                                .gap_x(px(72.))
-                                .gap_y(px(48.))
-                                .child(left)
-                                .child(self.recent_card(t)),
+                    div()
+                        .id("first-run")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.first_run_scroll)
+                        .child(
+                            div().w_full().flex().justify_center().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(1180.))
+                                    .px(px(60.))
+                                    .pt(px(26.))
+                                    .pb(px(40.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(36.))
+                                    .child(
+                                        div()
+                                            .text_size(px(text::HERO))
+                                            .line_height(px(42.))
+                                            .child(heading::mixed(heading, pixels.as_slice(), t.ink)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_start()
+                                            .gap_x(px(70.))
+                                            .gap_y(px(36.))
+                                            .child(left)
+                                            .child(column().gap(px(22.)).child(choice).child(open)),
+                                    )
+                                    .child(self.recent(t)),
+                            ),
                         ),
-                    ))
-                    .children(ui::scrollbar(&self.first_run_scroll, t)),
+                )
+                .children(ui::scrollbar(&self.first_run_scroll, t)),
             )
     }
 
@@ -296,18 +268,16 @@ impl Home {
     ) -> impl IntoElement {
         let selected = self.config.auto_summarize == auto;
         let available = !auto || self.summaries_ready;
-        let (accent, raise) = (t.accent, t.raise);
         div()
             .id(id)
-                    .reachable(t)
+            .reachable(t)
             .flex()
             .gap(px(12.))
             .px(px(16.))
             .py(px(14.))
-            .rounded(px(10.))
-            .border_2()
-            .border_color(if selected { t.accent } else { t.line })
-            .when(selected, |el| el.bg(raise))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if selected { t.ink } else { t.edge })
             .when(!available, |el| el.opacity(0.55))
             .when(available, |el| {
                 el.cursor_pointer()
@@ -319,14 +289,8 @@ impl Home {
                     .size(px(16.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .border_1()
-                    .border_color(if selected { t.accent } else { t.ink3 })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(selected, |el| {
-                        el.child(div().size(px(8.)).rounded_full().bg(accent))
-                    }),
+                    .map(|el| if selected { el.border_5() } else { el.border_1() })
+                    .border_color(t.ink),
             )
             .child(
                 div()
@@ -335,7 +299,7 @@ impl Home {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(title)
                     .child(
                         div()
                             .text_size(px(text::SMALL))
@@ -347,19 +311,10 @@ impl Home {
     }
 
     /// The newest few sessions, so the screen already shows something real.
-    fn recent_card(&self, t: &Theme) -> Div {
-        let mut card = div()
-            .flex_1()
-            .min_w(px(400.))
-            .flex()
-            .flex_col()
-            .px(px(28.))
-            .pt(px(8.))
-            .pb(px(22.))
-            .rounded(px(14.))
-            .bg(t.raise)
-            .shadow(t.card_shadow.clone())
-            .child(div().pt(px(18.)).child(label("Most recent", t)));
+    fn recent(&self, t: &Theme) -> Div {
+        let mut card = div().flex().flex_col().child(
+            label("Most recent", t).pb(px(10.)).border_b_1().border_color(t.line),
+        );
         if self.sessions.is_empty() {
             return card.child(
                 div()
@@ -378,21 +333,21 @@ impl Home {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .py(px(16.))
+                    .gap(px(4.))
+                    .py(px(13.))
                     .border_b_1()
                     .border_color(t.line)
                     .child(
                         div()
                             .text_size(px(text::LEAD))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_clamp(2).text_ellipsis()
+                            .one_line()
                             .child(session.display_title().to_string()),
                     )
                     .when(!blurb.is_empty(), |el| {
-                        el.child(div().text_color(t.ink2).line_clamp(2).text_ellipsis().child(blurb))
+                        el.child(div().text_color(t.ink2).one_line().child(blurb))
                     })
-                    .child(facts(session, t, true)),
+                    .child(facts(session, t, true, true)),
             );
         }
         let total = self.sessions.len();
@@ -418,49 +373,24 @@ impl Home {
     }
 }
 
-fn harness_row(f: &Found, t: &Theme) -> Div {
-    let quiet = |text: &'static str| div().text_size(px(text::SMALL)).text_color(t.ink3).child(text);
-    let status = match (f.present, f.sessions) {
-        (false, _) => quiet("Not found"),
-        (true, 0) => quiet("No sessions yet"),
-        (true, n) => div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(text::SMALL))
-            .text_color(t.ink2)
-            .child(svg().path("check.svg").size(px(14.)).flex_shrink_0().text_color(t.ink))
-            .child(if n == 1 { "1 session".to_string() } else { format!("{n} sessions") }),
+fn harness_row(f: &Found, t: &Theme) -> impl IntoElement {
+    let status = match f.sessions {
+        0 => "no sessions yet".to_string(),
+        n => counted(n, "session"),
     };
     div()
+        .id(SharedString::from(format!("found-{}", f.origin.slug())))
+        // Where it was found, for anyone wondering.
+        .tooltip(ui::tip(f.place.clone()))
         .flex()
         .items_center()
         .gap(px(14.))
-        .py(px(12.))
-        .child(logo(f.origin, t, 20.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if f.present { t.ink } else { t.ink2 })
-                        .child(f.origin.name()),
-                )
-                .child(
-                    div()
-                        .one_line()
-                        .font_family(mono())
-                        .text_size(px(text::CAPTION))
-                        .text_color(t.ink3)
-                        .child(ui::middle(&f.place, 44)),
-                ),
-        )
-        .child(status.flex_shrink_0())
+        .py(px(11.))
+        .border_b_1()
+        .border_color(t.line)
+        .child(logo(f.origin, t, 16.))
+        .child(div().flex_1().min_w(px(0.)).child(f.origin.name()))
+        .child(ui::small_mono(text::BODY, t).flex_shrink_0().child(status))
 }
 
 /// A sentence's first letter in capitals: "qwen3:8b in Ollama" stays as it

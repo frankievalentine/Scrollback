@@ -181,7 +181,7 @@ pub(crate) fn tool_target(args: &serde_json::Value) -> Option<String> {
 /// What a reader found in a session, in order, each with its time.
 #[derive(Default)]
 pub(crate) struct Found {
-    pub events: Vec<(i64, crate::transcript::Event)>,
+    pub events: crate::transcript::Log,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub model: Option<String>,
@@ -196,7 +196,13 @@ pub(crate) struct Found {
 
 impl Found {
     pub fn push(&mut self, ts: i64, event: crate::transcript::Event) {
-        self.events.push((ts, event));
+        self.events.push(ts, event);
+    }
+
+    /// A tool call, with what its arguments say it changed.
+    pub fn call(&mut self, ts: i64, id: &serde_json::Value, name: &str, args: &serde_json::Value) {
+        let lines = crate::transcript::lines_changed(args);
+        self.events.call(ts, id.as_str(), name, tool_target(args), lines);
     }
 
     /// The session these make: counts, times, first prompt and title.
@@ -206,11 +212,11 @@ impl Found {
         if let Some(started) = self.started_ms {
             session.touch(started);
         }
-        for (ts, event) in &self.events {
-            if *ts > 0 {
-                session.touch(*ts);
+        for entry in self.events.entries() {
+            if entry.at_ms > 0 {
+                session.touch(entry.at_ms);
             }
-            match event {
+            match &entry.event {
                 Event::Prompt(text) => {
                     session.user_turns += 1;
                     if session.first_prompt.is_empty() {
@@ -242,8 +248,8 @@ impl Found {
         session
     }
 
-    pub fn into_events(self) -> Vec<crate::transcript::Event> {
-        self.events.into_iter().map(|(_, event)| event).collect()
+    pub fn into_entries(self) -> Vec<crate::transcript::Entry> {
+        self.events.into_entries()
     }
 }
 

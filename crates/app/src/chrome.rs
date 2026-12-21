@@ -161,8 +161,8 @@ fn menu_button<V: Menus>(
             .rounded(px(9.))
             .bg(t.raise)
             .border_1()
-            .border_color(t.line)
-            .shadow(t.card_shadow.clone())
+            .border_color(t.edge)
+            .shadow(t.menu_shadow.clone())
             // A click anywhere else puts the menu away. Clicks on the bar
             // are left to the names there, which open and close menus.
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {

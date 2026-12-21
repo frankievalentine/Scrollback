@@ -11,7 +11,7 @@
 
 use crate::model::{Harness, Session};
 use crate::sources::typed_prompt;
-use crate::transcript::Event;
+use crate::transcript::{lines_changed, Entry, Event, Lines, Log};
 use crate::{parse_ts, squash};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
@@ -81,6 +81,9 @@ struct Tool {
     name: Option<String>,
     /// The call's arguments, as a JSON string.
     raw_args: Option<String>,
+    status: Option<String>,
+    /// What came back, as a JSON string.
+    result: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -128,6 +131,37 @@ impl Bubble {
             .map(|t| squash(t, 120))
         });
         Some((name, target))
+    }
+}
+
+impl Tool {
+    /// What an edit changed: as Cursor counted it, or from the arguments.
+    fn lines(&self) -> Option<Lines> {
+        #[derive(Deserialize)]
+        struct Edited {
+            diff: Diff,
+        }
+        #[derive(Deserialize)]
+        struct Diff {
+            chunks: Vec<Chunk>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Chunk {
+            lines_added: u32,
+            lines_removed: u32,
+        }
+        let counted = self
+            .result
+            .as_deref()
+            .filter(|result| result.contains("\"linesAdded\""))
+            .and_then(|result| serde_json::from_str::<Edited>(result).ok())
+            .map(|edited| {
+                edited.diff.chunks.iter().fold(Lines::default(), |sum, chunk| {
+                    sum.and(Lines { added: chunk.lines_added, removed: chunk.lines_removed })
+                })
+            });
+        counted.or_else(|| lines_changed(&Value::String(self.raw_args.clone()?)))
     }
 }
 
@@ -362,7 +396,7 @@ fn scan_at(path: &Path, folders: &HashMap<String, String>) -> Result<Vec<Session
 }
 
 /// One conversation's events, in order.
-pub fn events(session: &Session) -> Result<Vec<Event>> {
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
     let db = open(Path::new(&session.source))?;
     let composer: Option<Composer> = db
         .query_row(
@@ -382,26 +416,32 @@ pub fn events(session: &Session) -> Result<Vec<Event>> {
         .map(|(key, bubble)| (key[prefix.len()..].to_string(), bubble))
         .collect();
 
-    let mut out = Vec::new();
+    let mut out = Log::default();
     for bubble in ordered(composer, stored) {
+        let at = bubble.at_ms().unwrap_or(0);
         match bubble.kind {
             Some(1) => {
                 if let Some(prompt) = bubble.written().and_then(typed_prompt) {
-                    out.push(Event::Prompt(prompt.to_string()));
+                    out.push(at, Event::Prompt(prompt.to_string()));
                 }
             }
             Some(2) => {
                 if let Some(text) = bubble.written() {
-                    out.push(Event::Reply(text.to_string()));
+                    out.push(at, Event::Reply(text.to_string()));
                 }
                 if let Some((name, target)) = bubble.call() {
-                    out.push(Event::Tool { name, target });
+                    let tool = bubble.tool_former_data.as_ref();
+                    // Each message is one call, so its place is its id.
+                    let id = out.entries().len().to_string();
+                    out.call(at, Some(&id), &name, target, tool.and_then(Tool::lines));
+                    let failed = tool.and_then(|t| t.status.as_deref()) == Some("error");
+                    out.ended(&id, at, Some(failed), None);
                 }
             }
             _ => {}
         }
     }
-    Ok(out)
+    Ok(out.into_entries())
 }
 
 #[cfg(test)]
@@ -454,7 +494,7 @@ mod tests {
         assert_eq!(s.started_ms, 1768003615563);
         assert_eq!(s.updated_ms, 1768003675563);
 
-        let described: Vec<String> = events(s)
+        let described: Vec<String> = crate::transcript::events(s)
             .unwrap()
             .iter()
             .map(|event| match event {

@@ -18,7 +18,7 @@
 
 use crate::model::{Harness, Session};
 use crate::sources::{file_uri_path, tool_target, typed_prompt, walk, Found};
-use crate::transcript::Event;
+use crate::transcript::{Entry, Event};
 use anyhow::Result;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -65,9 +65,9 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
     Ok(Some(found.session(Harness::CopilotChat, &id, &path.to_string_lossy())))
 }
 
-pub fn events(session: &Session) -> Result<Vec<Event>> {
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
     let path = Path::new(&session.source);
-    Ok(read(path, &load(path)?).into_events())
+    Ok(read(path, &load(path)?).into_entries())
 }
 
 /// The chat as one object, replaying the change log when there is one.
@@ -203,13 +203,20 @@ fn read(path: &Path, chat: &Value) -> Found {
                                 .or_else(|| item["invocationMessage"].as_str())
                                 .map(|m| crate::squash(m, 120))
                         });
-                    found.push(ts, Event::Tool { name, target });
+                    let id = item["toolCallId"].as_str().unwrap_or("");
+                    found.events.call(ts, Some(id), &name, target, None);
+                    let ran = &item["toolSpecificData"]["terminalCommandState"];
+                    if let Some(code) = ran["exitCode"].as_i64() {
+                        found.events.exited(id, ts, code);
+                    }
                 }
                 _ => {}
             }
         }
         if !reply.trim().is_empty() {
-            found.push(ts, Event::Reply(reply));
+            // Only how long the whole answer took is recorded.
+            let took = request["result"]["timings"]["totalElapsed"].as_i64().unwrap_or(0);
+            found.push(if ts > 0 { ts + took } else { 0 }, Event::Reply(reply));
         }
         if let Some(model) = request["result"]["metadata"]["resolvedModel"].as_str().or_else(|| request["modelId"].as_str()) {
             found.model = Some(model.trim_start_matches("copilot/").to_string());
@@ -253,7 +260,7 @@ mod tests {
         }
         let found = read(Path::new("/nowhere/x.jsonl"), &state);
         assert_eq!(found.title.as_deref(), Some("Loader order"));
-        let events = found.into_events();
+        let events: Vec<Event> = found.into_entries().into_iter().map(|entry| entry.event).collect();
         assert!(matches!(&events[0], Event::Prompt(text) if text == "Explain the loader"));
         assert!(matches!(&events[1], Event::Reply(text) if text == "It reads YAML first."));
     }

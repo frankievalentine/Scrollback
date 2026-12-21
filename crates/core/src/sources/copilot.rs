@@ -11,8 +11,8 @@
 //! the same way.
 
 use crate::model::{Harness, Session};
-use crate::sources::{any_ms, json_lines, tool_target, typed_prompt, walk, Found};
-use crate::transcript::Event;
+use crate::sources::{any_ms, json_lines, typed_prompt, walk, Found};
+use crate::transcript::{Entry, Event};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -37,8 +37,8 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
     Ok(Some(found.session(Harness::Copilot, &id, &path.to_string_lossy())))
 }
 
-pub fn events(session: &Session) -> Result<Vec<Event>> {
-    Ok(read(Path::new(&session.source))?.1.into_events())
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
+    Ok(read(Path::new(&session.source))?.1.into_entries())
 }
 
 fn read(path: &Path) -> Result<(String, Found)> {
@@ -82,9 +82,13 @@ fn read(path: &Path) -> Result<(String, Found)> {
                     found.push(ts, Event::Reply(text.to_string()));
                 }
                 for request in data["toolRequests"].as_array().into_iter().flatten() {
-                    let name = request["name"].as_str().unwrap_or("tool").to_string();
-                    found.push(ts, Event::Tool { name, target: tool_target(&request["arguments"]) });
+                    let name = request["name"].as_str().unwrap_or("tool");
+                    found.call(ts, &request["toolCallId"], name, &request["arguments"]);
                 }
+            }
+            Some("tool.execution_complete") => {
+                let id = data["toolCallId"].as_str().unwrap_or("");
+                found.events.ended(id, ts, data["success"].as_bool().map(|worked| !worked), None);
             }
             Some("session.model_change") => {
                 found.model = data["newModel"].as_str().map(str::to_string);
@@ -123,6 +127,7 @@ mod tests {
                 r#"{"type":"session.start","data":{"sessionId":"3f2b1c4e","context":{"cwd":"/p/app","branch":"main"}},"timestamp":"2025-01-15T10:00:00Z"}"#,
                 r#"{"type":"user.message","data":{"content":"Why is config.json ignored?"},"timestamp":"2025-01-15T10:00:01Z"}"#,
                 r#"{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"tc-1","name":"view","arguments":"{\"path\":\"config.json\"}"}]},"timestamp":"2025-01-15T10:00:02Z"}"#,
+                r#"{"type":"tool.execution_complete","data":{"toolCallId":"tc-1","success":false},"timestamp":"2025-01-15T10:00:02.500Z"}"#,
                 r#"{"type":"assistant.message","data":{"content":"The loader reads config.yaml first."},"timestamp":"2025-01-15T10:00:03Z"}"#,
                 r#"{"type":"session.usage_record","data":{"usage":{"model":"gpt-5","inputTokens":900,"outputTokens":80,"cacheReadTokens":300}},"timestamp":"2025-01-15T10:00:03Z"}"#,
             ]
@@ -136,5 +141,8 @@ mod tests {
         assert_eq!(session.branch.as_deref(), Some("main"));
         assert_eq!(session.model.as_deref(), Some("gpt-5"));
         assert_eq!((session.user_turns, session.assistant_turns, session.tool_calls), (1, 1, 1));
+        let entries = entries(&session).unwrap();
+        assert!(entries[1].failed);
+        assert_eq!(entries[1].until_ms - entries[1].at_ms, 500);
     }
 }

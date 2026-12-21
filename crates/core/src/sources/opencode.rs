@@ -1,7 +1,7 @@
 //! OpenCode: a SQLite database at `~/.local/share/opencode/opencode.db`.
 //! It is opened read-only; OpenCode may have it open at the same time.
 
-use crate::model::{Harness, Session};
+use crate::model::{Harness, Session, Tokens};
 use crate::sources::typed_prompt;
 use crate::squash;
 use anyhow::Result;
@@ -126,7 +126,50 @@ pub fn scan() -> Result<Vec<Session>> {
         }
     }
 
+    // Tokens and cost of each reply, by when and which model.
+    let mut spends: HashMap<String, Vec<(i64, String, Tokens, Option<f64>)>> = HashMap::new();
+    {
+        let mut stmt = db.prepare(
+            "select session_id, time_created, json_extract(data, '$.providerID'),
+                    json_extract(data, '$.modelID'), json_extract(data, '$.cost'),
+                    json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'),
+                    json_extract(data, '$.tokens.reasoning'), json_extract(data, '$.tokens.cache.read'),
+                    json_extract(data, '$.tokens.cache.write')
+             from message where json_extract(data, '$.role') = 'assistant'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let count = |i: usize| -> rusqlite::Result<u64> {
+                Ok(row.get::<_, Option<f64>>(i)?.unwrap_or(0.0).max(0.0) as u64)
+            };
+            let provider: Option<String> = row.get(2)?;
+            let model: Option<String> = row.get(3)?;
+            // The provider says whether the model ran on this computer.
+            let model = match (provider, model) {
+                (Some(provider), Some(model)) => format!("{provider}/{model}"),
+                (_, model) => model.unwrap_or_default(),
+            };
+            let tokens = Tokens {
+                input: count(5)?,
+                write_5m: count(9)?,
+                read: count(8)?,
+                output: count(6)? + count(7)?,
+                ..Default::default()
+            };
+            let cost = row.get::<_, Option<f64>>(4)?.filter(|c| *c > 0.0);
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, model, tokens, cost))
+        })?;
+        for row in rows {
+            let (session, at, model, tokens, cost) = row?;
+            spends.entry(session).or_default().push((at, model, tokens, cost));
+        }
+    }
+
     for s in &mut sessions {
+        for (at, model, tokens, cost) in spends.remove(&s.id).unwrap_or_default() {
+            if tokens.prompt() + tokens.output > 0 || cost.is_some() {
+                s.add_tokens(at, &model, tokens.prompt(), tokens, cost);
+            }
+        }
         for (at, gap) in active.remove(&s.id).unwrap_or_default() {
             s.add_active(at, gap);
         }

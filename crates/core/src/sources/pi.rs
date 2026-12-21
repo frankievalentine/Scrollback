@@ -11,9 +11,9 @@
 //! Sessions written before pi had branches have no ids; they are read
 //! top to bottom.
 
-use crate::model::{Harness, Session};
+use crate::model::{Harness, Session, Tokens};
 use crate::sources::{typed_prompt, walk};
-use crate::transcript::Event;
+use crate::transcript::{lines_changed, Entry, Event, Log};
 use crate::{parse_ts, squash};
 use anyhow::Result;
 use serde::Deserialize;
@@ -51,6 +51,8 @@ struct Line {
     model_id: Option<String>,
     /// On `usage`, `compaction` and `branch_summary` entries.
     usage: Option<Usage>,
+    /// On `usage` entries.
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +66,9 @@ struct Message {
     error_message: Option<String>,
     /// On `bashExecution` messages: a shell command the user ran directly.
     command: Option<String>,
+    /// On `toolResult` messages.
+    tool_call_id: Option<String>,
+    is_error: Option<bool>,
 }
 
 /// Message content is a plain string or a list of blocks. Anything else an
@@ -82,6 +87,7 @@ enum Content {
 struct Block {
     #[serde(rename = "type")]
     kind: Option<String>,
+    id: Option<String>,
     text: Option<String>,
     name: Option<String>,
     arguments: Option<Value>,
@@ -112,6 +118,7 @@ struct Cost {
 struct Node {
     id: Option<String>,
     parent: Option<String>,
+    at_ms: i64,
     message: Option<Message>,
 }
 
@@ -140,6 +147,8 @@ fn load(path: &Path) -> Result<Loaded> {
     let mut name: Option<String> = None;
     let mut selected_model: Option<String> = None;
     let mut cost = 0.0;
+    // Each use of the model: when, which model if it says, tokens and cost.
+    let mut spends: Vec<(i64, Option<String>, Tokens, Option<f64>)> = Vec::new();
 
     let reader = BufReader::new(std::fs::File::open(path)?);
     for line in reader.lines() {
@@ -150,17 +159,32 @@ fn load(path: &Path) -> Result<Loaded> {
         if let Some(ts) = timestamp_ms(&entry.timestamp) {
             session.touch(ts);
         }
-        let mut count = |usage: &Usage| {
+        let at = timestamp_ms(&entry.timestamp);
+        let mut count = |usage: &Usage, model: Option<&String>| {
             session.tokens_in += (usage.input + usage.cache_write).max(0.0) as u64;
             session.tokens_out += usage.output.max(0.0) as u64;
             session.tokens_cached += usage.cache_read.max(0.0) as u64;
-            cost += usage.cost.as_ref().and_then(|c| c.total).unwrap_or(0.0);
+            let spent = usage.cost.as_ref().and_then(|c| c.total);
+            cost += spent.unwrap_or(0.0);
+            let tokens = Tokens {
+                input: usage.input.max(0.0) as u64,
+                // pi does not say how long its cache writes last.
+                write_5m: usage.cache_write.max(0.0) as u64,
+                read: usage.cache_read.max(0.0) as u64,
+                output: usage.output.max(0.0) as u64,
+                ..Default::default()
+            };
+            if let Some(at) = at {
+                spends.push((at, model.cloned(), tokens, spent));
+            }
         };
         if let Some(usage) = &entry.usage {
-            count(usage);
+            count(usage, entry.model.as_ref());
         }
-        if let Some(usage) = entry.message.as_ref().and_then(|m| m.usage.as_ref()) {
-            count(usage);
+        if let Some(message) = &entry.message {
+            if let Some(usage) = &message.usage {
+                count(usage, message.model.as_ref());
+            }
         }
 
         match entry.kind.as_deref() {
@@ -185,6 +209,7 @@ fn load(path: &Path) -> Result<Loaded> {
             _ => {}
         }
         nodes.push(Node {
+            at_ms: timestamp_ms(&entry.timestamp).unwrap_or(0),
             id: entry.id,
             parent: entry.parent_id,
             message: entry.message,
@@ -232,6 +257,10 @@ fn load(path: &Path) -> Result<Loaded> {
         session.model = selected_model;
     }
     session.cost_usd = (cost > 0.0).then_some(cost);
+    for (at, model, tokens, spent) in spends {
+        let model = model.or_else(|| session.model.clone()).unwrap_or_default();
+        session.add_tokens(at, &model, tokens.prompt(), tokens, spent);
+    }
     session.title = name.unwrap_or_else(|| squash(&session.first_prompt, 90));
     Ok(Loaded {
         session,
@@ -292,15 +321,16 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
 }
 
 /// The conversation on the session's current branch, in order.
-pub fn events(session: &Session) -> Result<Vec<Event>> {
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
     let loaded = load(Path::new(&session.source))?;
-    let mut out = Vec::new();
+    let mut out = Log::default();
     for &i in &loaded.path {
+        let at = loaded.nodes[i].at_ms;
         let Some(message) = &loaded.nodes[i].message else { continue };
         match message.role.as_deref() {
             Some("user") => {
                 if let Some(prompt) = typed_text(&message.content) {
-                    out.push(Event::Prompt(prompt));
+                    out.push(at, Event::Prompt(prompt));
                 }
             }
             Some("assistant") => {
@@ -311,7 +341,7 @@ pub fn events(session: &Session) -> Result<Vec<Event>> {
                                 if let Some(text) =
                                     block.text.as_deref().filter(|t| !t.trim().is_empty())
                                 {
-                                    out.push(Event::Reply(text.to_string()));
+                                    out.push(at, Event::Reply(text.to_string()));
                                 }
                             }
                             Some("toolCall") => {
@@ -321,18 +351,17 @@ pub fn events(session: &Session) -> Result<Vec<Event>> {
                                         .find_map(|key| arguments[*key].as_str())
                                         .map(|t| squash(t, 120))
                                 });
-                                out.push(Event::Tool {
-                                    name: block.name.clone().unwrap_or_else(|| "tool".to_string()),
-                                    target,
-                                });
+                                let name = block.name.as_deref().unwrap_or("tool");
+                                let lines = block.arguments.as_ref().and_then(lines_changed);
+                                out.call(at, block.id.as_deref(), name, target, lines);
                             }
                             _ => {}
                         }
                     }
                 }
                 match message.stop_reason.as_deref() {
-                    Some("aborted") => out.push(Event::Note("you interrupted the agent".to_string())),
-                    Some("error") => out.push(Event::Note(match &message.error_message {
+                    Some("aborted") => out.push(at, Event::Note("you interrupted the agent".to_string())),
+                    Some("error") => out.push(at, Event::Note(match &message.error_message {
                         Some(error) => format!("the turn failed: {}", squash(error, 200)),
                         None => "the turn failed".to_string(),
                     })),
@@ -342,15 +371,19 @@ pub fn events(session: &Session) -> Result<Vec<Event>> {
             // A shell command the user ran themselves with `!`.
             Some("bashExecution") => {
                 if let Some(command) = message.command.as_deref().filter(|c| !c.trim().is_empty()) {
-                    out.push(Event::Prompt(format!("!{command}")));
+                    out.push(at, Event::Prompt(format!("!{command}")));
                 }
             }
-            // Tool results, system prompts and extension messages are not
+            // Only how a tool went is kept, not what it returned.
+            Some("toolResult") => {
+                out.ended(message.tool_call_id.as_deref().unwrap_or(""), at, message.is_error, None);
+            }
+            // System prompts and extension messages are not
             // something either side said.
             _ => {}
         }
     }
-    Ok(out)
+    Ok(out.into_entries())
 }
 
 #[cfg(test)]
@@ -432,7 +465,7 @@ mod tests {
         assert!((session.cost_usd.unwrap() - 2.5).abs() < 1e-9);
         assert_eq!(session.active_ms, 60_000);
 
-        let events = events(&session).unwrap();
+        let events = crate::transcript::events(&session).unwrap();
         assert_eq!(
             describe(&events),
             [
@@ -468,7 +501,7 @@ mod tests {
         assert_eq!(session.tokens_out, 3 * 40 + 5);
         assert!((session.cost_usd.unwrap() - 3.25).abs() < 1e-9);
         assert_eq!(
-            describe(&events(&session).unwrap()),
+            describe(&crate::transcript::events(&session).unwrap()),
             [
                 "you: first question",
                 "agent: first answer",
@@ -496,7 +529,7 @@ mod tests {
         assert_eq!(session.cost_usd, None);
         assert_eq!(session.model.as_deref(), Some("gpt-5.1-codex"));
         assert_eq!(
-            describe(&events(&session).unwrap()),
+            describe(&crate::transcript::events(&session).unwrap()),
             [
                 "you: run the migration",
                 "note: you interrupted the agent",
@@ -521,7 +554,7 @@ mod tests {
         assert_eq!(session.title, "hello");
         // No assistant message names a model, so the header's choice is used.
         assert_eq!(session.model.as_deref(), Some("claude-sonnet-4-5"));
-        assert_eq!(describe(&events(&session).unwrap()), ["you: hello", "agent: hi"]);
+        assert_eq!(describe(&crate::transcript::events(&session).unwrap()), ["you: hello", "agent: hi"]);
     }
 
     #[test]

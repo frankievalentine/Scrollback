@@ -266,6 +266,9 @@ pub struct Session {
     /// conversation so far, so this dwarfs the other two and is kept apart.
     pub tokens_cached: u64,
     pub cost_usd: Option<f64>,
+    /// Tokens by local day and model, as far as the harness records them.
+    /// Empty when it records only totals; `token_use` then stands in.
+    pub usage: Vec<TokenUse>,
     /// The file or database the session was read from.
     pub source: String,
     /// Set for sub-agent sessions, which are hidden from the main list.
@@ -300,6 +303,7 @@ impl Session {
             tokens_out: 0,
             tokens_cached: 0,
             cost_usd: None,
+            usage: Vec::new(),
             source: source.into(),
             parent: None,
             summary: None,
@@ -373,6 +377,54 @@ impl Session {
             .collect()
     }
 
+    /// Count tokens one request used at `ts`, under `model`. `prompt` is
+    /// the size of its whole prompt, which decides the price for models that
+    /// charge more for long ones.
+    pub fn add_tokens(&mut self, ts: i64, model: &str, prompt: u64, tokens: Tokens, cost: Option<f64>) {
+        let long = crate::prices::of(model)
+            .and_then(|price| price.long)
+            .is_some_and(|(above, _)| prompt > above);
+        let day = day_key(ts);
+        let found = self
+            .usage
+            .iter_mut()
+            .find(|u| u.day == day && u.model == model && u.long == long);
+        let entry = match found {
+            Some(entry) => entry,
+            None => {
+                self.usage.push(TokenUse { day, model: model.to_string(), long, ..Default::default() });
+                self.usage.last_mut().unwrap()
+            }
+        };
+        entry.tokens.add(&tokens);
+        if let Some(cost) = cost {
+            *entry.cost_usd.get_or_insert(0.0) += cost;
+        }
+    }
+
+    /// Tokens by day and model. A harness that records only totals has them
+    /// counted on the session's last day, under its model.
+    pub fn token_use(&self) -> Vec<TokenUse> {
+        if !self.usage.is_empty() {
+            return self.usage.clone();
+        }
+        if self.tokens_in + self.tokens_out + self.tokens_cached == 0 && self.cost_usd.is_none() {
+            return Vec::new();
+        }
+        vec![TokenUse {
+            day: day_key(self.updated_ms),
+            model: self.model.clone().unwrap_or_default(),
+            long: false,
+            tokens: Tokens {
+                input: self.tokens_in,
+                read: self.tokens_cached,
+                output: self.tokens_out,
+                ..Default::default()
+            },
+            cost_usd: self.cost_usd,
+        }]
+    }
+
     /// Widen the session's time range to include `ts`.
     pub(crate) fn touch(&mut self, ts: i64) {
         let gap = ts - self.updated_ms;
@@ -386,6 +438,60 @@ impl Session {
             self.updated_ms = ts;
         }
     }
+}
+
+/// Tokens of each kind that are priced differently.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tokens {
+    /// Input that was not read from or written to the cache, or, where the
+    /// harness does not say, all input that was not read from it.
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub write_5m: u64,
+    #[serde(default)]
+    pub write_1h: u64,
+    /// Re-read from the cache.
+    #[serde(default)]
+    pub read: u64,
+    /// Output, reasoning included.
+    #[serde(default)]
+    pub output: u64,
+}
+
+impl Tokens {
+    pub fn add(&mut self, other: &Tokens) {
+        self.input += other.input;
+        self.write_5m += other.write_5m;
+        self.write_1h += other.write_1h;
+        self.read += other.read;
+        self.output += other.output;
+    }
+
+    /// New input and output: what the work took, leaving out cache reads.
+    pub fn new_tokens(&self) -> u64 {
+        self.input + self.write_5m + self.write_1h + self.output
+    }
+
+    /// The whole prompt: everything sent, cached or not.
+    pub fn prompt(&self) -> u64 {
+        self.input + self.write_5m + self.write_1h + self.read
+    }
+}
+
+/// What one model used on one local day within a session.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenUse {
+    /// `2026-11-20`
+    pub day: String,
+    pub model: String,
+    /// Requests with prompts long enough to be priced higher.
+    #[serde(default)]
+    pub long: bool,
+    pub tokens: Tokens,
+    /// What the harness says it cost, when it says.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
 }
 
 /// The local date of a moment, as Unix milliseconds.

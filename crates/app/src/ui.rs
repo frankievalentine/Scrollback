@@ -2,10 +2,10 @@
 //! that shows when a list has more below, tooltips, and shortening long
 //! paths so the end stays readable.
 
-use crate::theme::{text, Theme, mono, UI_FONT};
+use crate::theme::{line_up, mono, text, Face, Theme, SHOW_FONT, UI_FONT};
 use gpui::{
-    div, point, prelude::*, px, AnyView, App, BoxShadow, Context, Div, InteractiveElement,
-    ScrollHandle, SharedString, Styled, Window,
+    div, point, prelude::*, px, svg, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight,
+    InteractiveElement, ScrollHandle, SharedString, Stateful, Styled, Window,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -189,6 +189,86 @@ pub trait Reachable: InteractiveElement + Sized {
 }
 
 impl<E: InteractiveElement + Sized> Reachable for E {}
+
+/// The app's mark and name.
+pub fn wordmark(t: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .child(svg().path("mark.svg").size(px(18.)).flex_shrink_0().text_color(t.accent))
+        .child(
+            div()
+                .font_family(SHOW_FONT)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(text::LEAD))
+                .child("Scrollback"),
+        )
+}
+
+/// A button: filled with the accent colour for the main thing to do, and
+/// outlined for the rest. The caller gives it its words and what it does.
+pub fn button(id: impl Into<ElementId>, primary: bool, t: &Theme) -> Stateful<Div> {
+    let ink = t.ink;
+    div()
+        .id(id)
+        .reachable(t)
+        .h(px(34.))
+        .px(px(16.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .text_size(px(text::SMALL))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .active(|style| style.opacity(0.75))
+        .when(primary, |el| {
+            el.border_color(t.accent)
+                .bg(t.accent)
+                .text_color(t.on_accent)
+                .hover(|style| style.opacity(0.9))
+        })
+        .when(!primary, |el| {
+            el.border_color(t.edge)
+                .text_color(t.ink)
+                .hover(move |style| style.border_color(ink))
+        })
+}
+
+/// One of a few choices side by side, the chosen one outlined in ink.
+pub fn choice(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
+    let ink = t.ink;
+    div()
+        .id(id)
+        .reachable(t)
+        .h(px(30.))
+        .px(px(11.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if on { t.ink } else { t.line })
+        .font_family(mono())
+        .text_size(px(text::CAPTION))
+        .text_color(if on { t.ink } else { t.ink3 })
+        .cursor_pointer()
+        .hover(move |style| style.text_color(ink))
+        .child(name.into())
+}
+
+/// Small fixed-width text on the same baseline as interface text of size
+/// `beside` in the same row.
+pub fn small_mono(beside: f32, t: &Theme) -> Div {
+    div()
+        .relative()
+        .top(line_up(Face::Mono, text::CAPTION, Face::Ui, beside))
+        .font_family(mono())
+        .text_size(px(text::CAPTION))
+        .text_color(t.ink3)
+}
 
 /// The style for text that must stay on one line and end in "…" when it
 /// does not fit. (GPUI's own `truncate` loses the ellipsis: text that may

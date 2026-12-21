@@ -10,15 +10,20 @@ pub struct Theme {
     /// The track of a switch that is off. Dark enough against the page
     /// (over 3:1) that an off switch is still plainly a control.
     pub control_off: Hsla,
-    /// The chosen option of a segmented control, which sits on `fill`.
-    pub segment: Hsla,
+    /// Rules between rows.
     pub line: Hsla,
+    /// The outline of a box, or of something that can be pressed.
+    pub edge: Hsla,
     pub ink: Hsla,
     pub ink2: Hsla,
     pub ink3: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
-    pub card_shadow: Vec<BoxShadow>,
+    /// Lines a change added, and lines it took away.
+    pub added: Hsla,
+    pub removed: Hsla,
+    /// Under an open menu, the one thing that floats over the page.
+    pub menu_shadow: Vec<BoxShadow>,
 }
 
 /// The type scale. Every text size in the app is one of these.
@@ -31,16 +36,65 @@ pub mod text {
     pub const BODY: f32 = 14.;
     /// Summaries and other text meant to be read first.
     pub const LEAD: f32 = 15.;
-    /// Section and row titles.
+    /// What the activity view says about its period.
+    pub const DIGEST: f32 = 16.;
+    /// The largest heading inside a transcript.
     pub const TITLE: f32 = 18.;
     /// A session's title.
-    pub const HEADLINE: f32 = 21.;
-    /// Headline figures and the first-run heading.
-    pub const DISPLAY: f32 = 24.;
+    pub const HEADLINE: f32 = 22.;
+    /// Headline figures.
+    pub const FIGURE: f32 = 24.;
+    /// The heading of a day or a view.
+    pub const DISPLAY: f32 = 26.;
+    /// The first-run heading.
+    pub const HERO: f32 = 38.;
 }
 
 /// The system's own interface font, whatever it is called there.
 pub const UI_FONT: &str = ".SystemUIFont";
+
+/// The heading fonts: Geist and Geist Pixel with tighter spacing, compiled
+/// into the program. `scripts/tighten-fonts.py` makes them.
+pub const SHOW_FONT: &str = "Geist Tight";
+pub const PIXEL_FONT: &str = "Geist Pixel Tight";
+
+/// The three faces a line of the interface can mix.
+#[derive(Clone, Copy)]
+pub enum Face {
+    Ui,
+    Mono,
+    Show,
+}
+
+/// For each [`Face`], how far its baseline sits below the middle of the
+/// line, as a share of the type size.
+static BASELINES: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+
+/// How many screen pixels there are to a point in the window being drawn,
+/// kept as its bits. Windows on different displays can differ.
+static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// Each window says which display it is on before it draws.
+pub fn set_scale(scale: f32) {
+    SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How far down to move text so that it stands on the same baseline as its
+/// neighbour, given the same line height. Text is centred in its line by its
+/// font's own measurements, so two fonts, or two sizes, side by side would
+/// otherwise sit a pixel or so apart.
+pub fn line_up(face: Face, size: f32, beside: Face, beside_size: f32) -> gpui::Pixels {
+    let below = BASELINES.get().copied().unwrap_or([0.378, 0.346, 0.355]);
+    let scale = f32::from_bits(SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    px(pixels_apart(below[face as usize] * size, below[beside as usize] * beside_size, scale))
+}
+
+/// The distance between two baselines as they land on the screen. GPUI rounds
+/// a baseline down to a whole screen pixel, so the difference is taken after
+/// that; taken before, it could itself be rounded into a pixel too many.
+fn pixels_apart(from: f32, to: f32, scale: f32) -> f32 {
+    ((to * scale).floor() - (from * scale).floor()) / scale
+}
 
 static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
@@ -49,9 +103,31 @@ pub fn mono() -> &'static str {
     MONO.get().copied().unwrap_or("Menlo")
 }
 
-/// Pick the fixed-width font from those installed. Menlo comes with every
-/// Mac; Windows and Linux each have their own, and Linux has several.
+/// Load the heading fonts, pick the fixed-width font from those installed,
+/// and measure all three.
 pub fn choose_fonts(cx: &gpui::App) {
+    let bundled: Vec<std::borrow::Cow<'static, [u8]>> = vec![
+        include_bytes!("../assets/fonts/GeistTight-Regular.ttf").as_slice().into(),
+        include_bytes!("../assets/fonts/GeistTight-Medium.ttf").as_slice().into(),
+        include_bytes!("../assets/fonts/GeistPixelTight-Regular.ttf").as_slice().into(),
+    ];
+    if let Err(err) = cx.text_system().add_fonts(bundled) {
+        eprintln!("the heading fonts could not be loaded: {err:#}");
+    }
+    choose_mono(cx);
+    let measure = |family: &'static str| {
+        let system = cx.text_system();
+        let id = system.resolve_font(&gpui::font(family));
+        // Systems differ in whether a descent is negative.
+        let (up, down) = (system.ascent(id, px(100.)), system.descent(id, px(100.)));
+        (f32::from(up) - f32::from(down).abs()) / 200.
+    };
+    BASELINES.set([measure(UI_FONT), measure(mono()), measure(SHOW_FONT)]).ok();
+}
+
+/// Menlo comes with every Mac; Windows and Linux each have their own, and
+/// Linux has several.
+fn choose_mono(cx: &gpui::App) {
     if cfg!(target_os = "macos") {
         return;
     }
@@ -116,49 +192,41 @@ impl Theme {
 
     fn light() -> Theme {
         Theme {
-            bg: rgb(0xFBFBFA).into(),
-            rail: rgb(0xF6F6F4).into(),
+            bg: rgb(0xFFFFFF).into(),
+            rail: rgb(0xFFFFFF).into(),
             raise: rgb(0xFFFFFF).into(),
-            fill: rgb(0xEEEEEB).into(),
-            control_off: rgb(0x8C8E93).into(),
-            segment: rgb(0xFFFFFF).into(),
-            line: rgb(0xE4E4E1).into(),
-            ink: rgb(0x17181A).into(),
-            ink2: rgb(0x3D4046).into(),
-            ink3: rgb(0x5C5F66).into(),
+            fill: rgb(0xF4F4F4).into(),
+            control_off: rgb(0x8C8C8C).into(),
+            line: rgb(0xE7E7E7).into(),
+            edge: rgb(0xD0D0D0).into(),
+            ink: rgb(0x141414).into(),
+            ink2: rgb(0x525252).into(),
+            ink3: rgb(0x6E6E6E).into(),
             accent: rgb(0x3B5BDB).into(),
             on_accent: rgb(0xFFFFFF).into(),
-            // A hairline edge and a soft, short lift: enough to set the
-            // selected card apart on a light page without a heavy cast.
-            // A hairline edge and a soft lift, kept short so the page under
-            // a raised card does not go grey.
-            card_shadow: vec![
-                shadow(0x17181A10, 0., 0., 1.),
-                shadow(0x17181A12, 2., 6., -1.),
-                shadow(0x17181A22, 16., 32., -14.),
-            ],
+            added: rgb(0x1A7F37).into(),
+            removed: rgb(0xC5221F).into(),
+            menu_shadow: vec![shadow(0x00000026, 6., 18., -4.)],
         }
     }
 
     fn dark() -> Theme {
         Theme {
-            bg: rgb(0x131416).into(),
-            rail: rgb(0x0F1012).into(),
-            raise: rgb(0x1C1E22).into(),
-            fill: rgb(0x24262B).into(),
-            control_off: rgb(0x787A80).into(),
-            segment: rgb(0x3A3D45).into(),
-            line: rgb(0x2A2C32).into(),
-            ink: rgb(0xECECEA).into(),
-            ink2: rgb(0xC9CACD).into(),
-            ink3: rgb(0xA3A6AD).into(),
+            bg: rgb(0x101010).into(),
+            rail: rgb(0x101010).into(),
+            raise: rgb(0x101010).into(),
+            fill: rgb(0x1B1B1B).into(),
+            control_off: rgb(0x7A7A7A).into(),
+            line: rgb(0x282828).into(),
+            edge: rgb(0x414141).into(),
+            ink: rgb(0xEDEDED).into(),
+            ink2: rgb(0xBDBDBD).into(),
+            ink3: rgb(0x949494).into(),
             accent: rgb(0x8AA4FF).into(),
-            on_accent: rgb(0x131416).into(),
-            card_shadow: vec![
-                shadow(0x00000099, 0., 0., 1.),
-                shadow(0x00000066, 2., 4., 0.),
-                shadow(0x000000CC, 28., 56., -24.),
-            ],
+            on_accent: rgb(0x101010).into(),
+            added: rgb(0x4AC26B).into(),
+            removed: rgb(0xFF7B72).into(),
+            menu_shadow: vec![shadow(0x000000AA, 6., 18., -4.)],
         }
     }
 }
@@ -169,5 +237,22 @@ fn shadow(color: u32, y: f32, blur: f32, spread: f32) -> BoxShadow {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pixels_apart;
+
+    #[test]
+    fn baselines_meet_on_whole_screen_pixels() {
+        // Menlo at 12 beside San Francisco at 13.
+        let (mono, ui) = (0.346 * 12., 0.378 * 13.);
+        assert_eq!(pixels_apart(mono, ui, 1.), 0.);
+        assert_eq!(pixels_apart(mono, ui, 2.), 0.5);
+        // And beside a heading, whichever way round.
+        let heading = 0.355 * 26.;
+        assert_eq!(pixels_apart(mono, heading, 1.), 5.);
+        assert_eq!(pixels_apart(heading, mono, 1.), -5.);
     }
 }

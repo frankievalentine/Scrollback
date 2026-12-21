@@ -2,7 +2,7 @@
 //! (and `~/.codex/archived_sessions/`). Thread names, where the user or the
 //! app set one, are in `~/.codex/session_index.jsonl`.
 
-use crate::model::{Harness, Origin, Session};
+use crate::model::{Tokens, Harness, Origin, Session};
 use crate::sources::{typed_prompt, walk, working_folder};
 use crate::{parse_ts, squash};
 use anyhow::Result;
@@ -76,9 +76,11 @@ struct Payload {
 #[derive(Deserialize)]
 struct Info {
     total_token_usage: Option<Totals>,
+    /// The request this event reports on.
+    last_token_usage: Option<Totals>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy, Default)]
 struct Totals {
     /// Everything sent to the model, cached or not.
     #[serde(default)]
@@ -104,6 +106,9 @@ pub fn parse(path: &Path, names: &HashMap<String, String>) -> Result<Option<Sess
     let mut session = Session::new(Harness::Codex, fallback_id, path.to_string_lossy());
 
     let mut folders: HashMap<String, u32> = HashMap::new();
+    // The running totals at the last token count, so each count adds only
+    // what was used since.
+    let mut counted = Totals::default();
     let reader = BufReader::new(std::fs::File::open(path)?);
     for line in reader.lines() {
         let Ok(line) = line else { continue };
@@ -161,10 +166,27 @@ pub fn parse(path: &Path, names: &HashMap<String, String>) -> Result<Option<Sess
             (Some("event_msg"), Some("agent_message")) => session.assistant_turns += 1,
             (Some("event_msg"), Some("token_count")) => {
                 // A running total, so the last one seen is the session total.
-                if let Some(totals) = payload.info.and_then(|i| i.total_token_usage) {
+                let Some(info) = payload.info else { continue };
+                if let Some(totals) = info.total_token_usage {
                     session.tokens_in = totals.input_tokens.saturating_sub(totals.cached_input_tokens);
                     session.tokens_out = totals.output_tokens;
                     session.tokens_cached = totals.cached_input_tokens;
+                    let at = parsed.timestamp.as_deref().and_then(parse_ts);
+                    // A total lower than the last one starts again from zero.
+                    if totals.input_tokens < counted.input_tokens {
+                        counted = Totals::default();
+                    }
+                    let input = totals.input_tokens - counted.input_tokens;
+                    let read = totals.cached_input_tokens.saturating_sub(counted.cached_input_tokens).min(input);
+                    let output = totals.output_tokens.saturating_sub(counted.output_tokens);
+                    counted = totals;
+                    if let (Some(at), Some(model)) = (at, session.model.clone()) {
+                        if input + output > 0 {
+                            let prompt = info.last_token_usage.map_or(input, |last| last.input_tokens);
+                            let tokens = Tokens { input: input - read, read, output, ..Default::default() };
+                            session.add_tokens(at, &model, prompt, tokens, None);
+                        }
+                    }
                 }
             }
             (

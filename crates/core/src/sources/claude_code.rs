@@ -1,7 +1,7 @@
 //! Claude Code: one JSONL file per session under `~/.claude/projects/<dir>/`,
 //! with sub-agent transcripts in `<session>/subagents/agent-*.jsonl`.
 
-use crate::model::{Harness, Origin, Session};
+use crate::model::{Harness, Origin, Session, Tokens};
 use crate::sources::{typed_prompt, walk, working_folder};
 use crate::{parse_ts, squash};
 use anyhow::Result;
@@ -70,6 +70,14 @@ struct Usage {
     cache_creation_input_tokens: u64,
     #[serde(default)]
     cache_read_input_tokens: u64,
+    /// How the cache writes split by how long they last.
+    cache_creation: Option<CacheCreation>,
+}
+
+#[derive(Deserialize, Default)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
 }
 
 /// Line types worth parsing. The files also hold large bookkeeping lines
@@ -162,8 +170,9 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
                         .filter(|b| b.kind.as_deref() == Some("tool_use"))
                         .count() as u32;
                 }
-                if let Some(model) = message.model.filter(|m| !m.starts_with('<')) {
-                    session.model = Some(model);
+                let model = message.model.filter(|m| !m.starts_with('<'));
+                if let Some(model) = &model {
+                    session.model = Some(model.clone());
                 }
                 // One API message is written as several lines, one per content
                 // block, each repeating the same usage. Count it once.
@@ -177,6 +186,21 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
                     session.tokens_in += usage.input_tokens + usage.cache_creation_input_tokens;
                     session.tokens_out += usage.output_tokens;
                     session.tokens_cached += usage.cache_read_input_tokens;
+                    let at = parsed.timestamp.as_deref().and_then(parse_ts);
+                    if let (Some(at), Some(model)) = (at, &model) {
+                        // Writes the file does not split are taken to last
+                        // five minutes, the API's default.
+                        let split = usage.cache_creation.unwrap_or_default();
+                        let write_1h = split.ephemeral_1h_input_tokens.min(usage.cache_creation_input_tokens);
+                        let tokens = Tokens {
+                            input: usage.input_tokens,
+                            write_5m: usage.cache_creation_input_tokens - write_1h,
+                            write_1h,
+                            read: usage.cache_read_input_tokens,
+                            output: usage.output_tokens,
+                        };
+                        session.add_tokens(at, model, tokens.prompt(), tokens, None);
+                    }
                 }
             }
             _ => {}
