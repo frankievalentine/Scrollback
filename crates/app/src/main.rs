@@ -155,7 +155,12 @@ fn main() {
     let at_login = args.iter().any(|arg| arg == login::AT_LOGIN);
     let query = args.into_iter().filter(|arg| arg != login::AT_LOGIN).collect::<Vec<_>>().join(" ");
 
-    let app = gpui_platform::application().with_assets(Assets);
+    // Scrollback decides when to quit (see `on_window_closed` below): with the
+    // tray icon showing it keeps running after its last window closes. GPUI
+    // 0.3 would otherwise quit then on Windows and Linux.
+    let app = gpui_platform::application()
+        .with_assets(Assets)
+        .with_quit_mode(gpui::QuitMode::Explicit);
     // Clicking the Dock icon when the window is closed brings it back.
     app.on_reopen(|cx| {
         open_main(cx, None);

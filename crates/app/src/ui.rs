@@ -37,7 +37,11 @@ pub fn titlebar(title: &'static str) -> gpui::TitlebarOptions {
     gpui::TitlebarOptions {
         title: Some(title.into()),
         appears_transparent: mac,
-        traffic_light_position: mac.then(|| gpui::point(px(16.), px(16.))),
+        // AppKit's own place for the close, minimize and zoom buttons. GPUI
+        // 0.3.0 moves them when given a position but leaves their hover
+        // area behind, so they lose their hover symbols and the zoom
+        // button's menu can stick.
+        traffic_light_position: None,
     }
 }
 
