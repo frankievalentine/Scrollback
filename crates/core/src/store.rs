@@ -50,7 +50,7 @@ struct Stamp {
 
 /// Bump this when a parser changes what it extracts, so existing indexes
 /// re-read every source file on the next refresh.
-const PARSER_VERSION: i64 = 7;
+const PARSER_VERSION: i64 = 8;
 
 const SCHEMA: &str = "
 create table if not exists sessions (
@@ -92,8 +92,8 @@ create table if not exists digests (
 const UPSERT: &str = "
 insert into sessions (key, harness, id, title, first_prompt, cwd, branch, model,
     started_ms, updated_ms, user_turns, assistant_turns, tool_calls,
-    tokens_in, tokens_out, cost_usd, source, parent, active_ms, tokens_cached, origin, active_days)
-values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+    tokens_in, tokens_out, cost_usd, source, parent, active_ms, tokens_cached, origin, active_days, usage)
+values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
 on conflict (key) do update set
     title = excluded.title, first_prompt = excluded.first_prompt, cwd = excluded.cwd,
     branch = excluded.branch, model = excluded.model, started_ms = excluded.started_ms,
@@ -102,7 +102,7 @@ on conflict (key) do update set
     tokens_in = excluded.tokens_in, tokens_out = excluded.tokens_out,
     cost_usd = excluded.cost_usd, source = excluded.source, parent = excluded.parent,
     active_ms = excluded.active_ms, tokens_cached = excluded.tokens_cached,
-    origin = excluded.origin, active_days = excluded.active_days
+    origin = excluded.origin, active_days = excluded.active_days, usage = excluded.usage
 ";
 
 impl Store {
@@ -166,7 +166,7 @@ impl Store {
         // `origin` is what the session's own files say about where it was
         // run; `via` and `via_title` are set when another app, such as
         // T3 Code, says it started the session.
-        for (column, kind) in [("origin", "text"), ("via", "text"), ("via_title", "text")] {
+        for (column, kind) in [("origin", "text"), ("via", "text"), ("via_title", "text"), ("usage", "text")] {
             let present = db
                 .prepare("select 1 from pragma_table_info('sessions') where name = ?1")?
                 .exists([column])?;
@@ -194,7 +194,7 @@ impl Store {
             "select harness, id, title, first_prompt, cwd, branch, model, started_ms,
                     updated_ms, user_turns, assistant_turns, tool_calls, tokens_in,
                     tokens_out, cost_usd, source, parent, summary, summary_for_ms, active_ms,
-                    tokens_cached, origin, via, via_title, active_days
+                    tokens_cached, origin, via, via_title, active_days, usage
              from sessions {filter} order by updated_ms desc"
         ))?;
         let rows = stmt.query_map([], |row| {
@@ -241,12 +241,60 @@ impl Store {
                     .get::<_, Option<String>>(24)?
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
+                usage: row
+                    .get::<_, Option<String>>(25)?
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
                 summary_stale: summary.is_some() && summary_for_ms.unwrap_or(0) < updated_ms,
                 summary_for_ms: summary.as_ref().and(summary_for_ms),
                 summary,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !include_children {
+            self.add_children_usage(&mut sessions)?;
+        }
+        Ok(sessions)
+    }
+
+    /// Count what hidden sub-agent sessions used towards the sessions that
+    /// started them, so usage figures include it.
+    fn add_children_usage(&self, sessions: &mut [Session]) -> Result<()> {
+        let mut stmt = self.db.prepare(
+            "select harness, parent, usage, tokens_in, tokens_out, tokens_cached, cost_usd,
+                    updated_ms, model
+             from sessions where parent is not null",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let harness = Harness::from_slug(&row.get::<_, String>(0)?).unwrap_or(Harness::ClaudeCode);
+            let mut child = Session::new(harness, "", "");
+            child.usage = row
+                .get::<_, Option<String>>(2)?
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            child.tokens_in = row.get::<_, i64>(3)? as u64;
+            child.tokens_out = row.get::<_, i64>(4)? as u64;
+            child.tokens_cached = row.get::<_, i64>(5)? as u64;
+            child.cost_usd = row.get(6)?;
+            child.updated_ms = row.get(7)?;
+            child.model = row.get(8)?;
+            Ok((format!("{}:{}", harness.slug(), row.get::<_, String>(1)?), child))
+        })?;
+        let mut by_key: HashMap<String, Vec<Session>> = HashMap::new();
+        for row in rows {
+            let (key, child) = row?;
+            by_key.entry(key).or_default().push(child);
+        }
+        for session in sessions.iter_mut() {
+            let Some(children) = by_key.remove(&session.key()) else { continue };
+            if session.usage.is_empty() {
+                session.usage = session.token_use();
+            }
+            for child in children {
+                session.usage.extend(child.token_use());
+            }
+        }
+        Ok(())
     }
 
     /// Save a summary, recording which state of the session it describes.
@@ -713,8 +761,8 @@ fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Vec<MessageText
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(session) = sessions.get(i) else { break };
-                let texts = transcript::events(session).map(|events| {
-                    transcript::blocks(events)
+                let texts = transcript::entries(session).map(|entries| {
+                    transcript::blocks(entries)
                         .into_iter()
                         .enumerate()
                         .filter_map(|(block, content)| match content {
@@ -805,5 +853,6 @@ fn row_params(s: &Session) -> Vec<Box<dyn rusqlite::ToSql>> {
         Box::new(s.tokens_cached as i64),
         Box::new(s.origin.slug()),
         Box::new(serde_json::to_string(&s.active_days).unwrap_or_default()),
+        Box::new(serde_json::to_string(&s.usage).unwrap_or_default()),
     ]
 }

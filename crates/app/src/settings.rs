@@ -4,11 +4,12 @@
 
 use crate::chrome;
 use crate::home::{label, logo, nav_row};
-use crate::theme::{text, self, Theme, mono, UI_FONT};
+use crate::heading;
+use crate::theme::{self, mono, text, Theme, SHOW_FONT, UI_FONT};
 use crate::ui::{self, OneLine, Reachable};
 use gpui::{
     div, prelude::*, px, size, svg, App, Bounds, Context, Div, FocusHandle, FontWeight,
-    Global, PathPromptOptions, SharedString, Stateful, Window, WindowBounds,
+    Global, PathPromptOptions, Stateful, Window, WindowBounds,
     WindowHandle, WindowOptions,
 };
 use crate::field::{Committed, TextField};
@@ -277,24 +278,24 @@ impl SettingsView {
 
     fn general(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let auto = self.config.auto_summarize;
-        let in_menu_bar = self.config.menu_bar_icon;
+        let in_menu_bar = self.config.menu_bar_menu;
         let quiet = self.config.quiet_minutes;
         let live = self.config.live_summaries;
         let at_login = self.at_login;
         let mac = cfg!(target_os = "macos");
-        let mut wait = segmented(t);
+        let mut wait = segmented();
         for minutes in QUIET_MINUTES {
             let name = match minutes {
                 60 => "1 hour".to_string(),
                 m => format!("{m} min"),
             };
             wait = wait.child(
-                segment(("quiet", minutes as usize), name, quiet == minutes, t).on_click(
+                ui::choice(("quiet", minutes as usize), name, quiet == minutes, t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(cx, |c| c.quiet_minutes = minutes)),
                 ),
             );
         }
-        let mut look = segmented(t);
+        let mut look = segmented();
         for (i, mode) in ["system", "light", "dark"].into_iter().enumerate() {
             let name = match mode {
                 "light" => "Light",
@@ -302,7 +303,7 @@ impl SettingsView {
                 _ => "Match system",
             };
             look = look.child(
-                segment(("theme", i), name, self.config.theme == mode, t).on_click(
+                ui::choice(("theme", i), name, self.config.theme == mode, t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(cx, |c| c.theme = mode.to_string())),
                 ),
             );
@@ -332,22 +333,22 @@ impl SettingsView {
             ))
             .child(row("Appearance", "Light, dark, or whatever the system is set to.", look, t))
             .child(row(
-                if mac { "Menu bar icon" } else { "Tray icon" },
+                if mac { "Menu bar" } else { "System tray" },
                 if mac {
-                    "Keep Scrollback in the menu bar. It stays running there when its window \
-                     is closed, and a click opens recent sessions."
+                    "Add a small menu to the menu bar. Scrollback then keeps running, and \
+                     writing summaries, after its window is closed."
                 } else {
-                    "Keep Scrollback in the system tray. It stays running there when its \
-                     window is closed, and a click opens recent sessions."
+                    "Add a small menu to the system tray. Scrollback then keeps running, and \
+                     writing summaries, after its window is closed."
                 },
-                switch("menu-bar-icon", in_menu_bar, t).on_click(
-                    cx.listener(move |this, _, _, cx| this.change(cx, |c| c.menu_bar_icon = !in_menu_bar)),
+                switch("menu-bar-menu", in_menu_bar, t).on_click(
+                    cx.listener(move |this, _, _, cx| this.change(cx, |c| c.menu_bar_menu = !in_menu_bar)),
                 ),
                 t,
             ))
             .child(row(
                 "Open at login",
-                "Start Scrollback when you log in. With the icon on, it starts there \
+                "Start Scrollback when you log in. With its menu on, it starts there \
                  without opening its window.",
                 switch("at-login", at_login, t).on_click(cx.listener(move |this, _, _, cx| {
                     match crate::login::set(!at_login) {
@@ -480,10 +481,10 @@ impl SettingsView {
 
     fn summaries(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let chosen = self.config.summary_provider;
-        let mut providers = segmented(t);
+        let mut providers = segmented();
         for (i, each) in Provider::ALL.into_iter().enumerate() {
             providers = providers.child(
-                segment(("provider", i), each.name(), chosen == each, t)
+                ui::choice(("provider", i), each.name(), chosen == each, t)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_provider(each, cx))),
             );
         }
@@ -543,10 +544,10 @@ impl SettingsView {
     }
 
     fn claude_settings(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut models = segmented(t);
+        let mut models = segmented();
         for (i, (id, name)) in CLAUDE_MODELS.into_iter().enumerate() {
             models = models.child(
-                segment(("model", i), name, self.config.model() == id, t)
+                ui::choice(("model", i), name, self.config.model() == id, t)
                     .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |c| c.summary_model = id.to_string()))),
             );
         }
@@ -627,8 +628,7 @@ impl SettingsView {
                     .items_center()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if picked { t.accent } else { t.line })
-                    .when(picked, |el| el.bg(fill))
+                    .border_color(if picked { t.ink } else { t.line })
                     .font_family(mono())
                     .text_size(px(text::CAPTION))
                     .cursor_pointer()
@@ -664,10 +664,11 @@ impl SettingsView {
 
     fn endpoint_settings(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let endpoint = self.config.endpoint;
-        let mut services = segmented(t);
+        // More of them than fit on one line.
+        let mut services = segmented().w_full().flex_wrap();
         for (i, each) in Endpoint::ALL.into_iter().enumerate() {
             services = services.child(
-                segment(("endpoint", i), each.short_name(), endpoint == each, t)
+                ui::choice(("endpoint", i), each.short_name(), endpoint == each, t)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_endpoint(each, cx))),
             );
         }
@@ -703,21 +704,8 @@ impl SettingsView {
             })
             .child(Self::field_row("API key", Some(key_about), &self.fields.api_key, t));
         if saved {
-            let fill = t.fill;
             block = block.child(div().flex().child(
-                div()
-                    .id("remove-key")
-                    .reachable(t)
-                    .h(px(28.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(t.line)
-                    .text_size(px(text::SMALL))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(fill))
+                ui::button("remove-key", false, t)
                     .on_click(cx.listener(|this, _, _, cx| this.save_key(None, cx)))
                     .child("Remove the saved key"),
             ));
@@ -736,7 +724,6 @@ impl SettingsView {
     }
 
     fn about(&self, t: &Theme) -> Div {
-        let index = scrollback_core::data_dir().join("index.db");
         page()
             .child(
                 div()
@@ -750,8 +737,10 @@ impl SettingsView {
                             .flex_col()
                             .child(
                                 div()
+                                    .font_family(SHOW_FONT)
                                     .text_size(px(text::HEADLINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(px(26.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child("Scrollback"),
                             )
                             .child(
@@ -772,35 +761,13 @@ impl SettingsView {
                          summary of what happened and what was left open.",
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .pt(px(18.))
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(label("Index", t))
-                    .child(
-                        div()
-                            .font_family(mono())
-                            .text_size(px(text::CAPTION))
-                            .text_color(t.ink3)
-                            .child(index.display().to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(text::SMALL))
-                            .text_color(t.ink2)
-                            .child("Scrollback reads session files where they are and never writes to them."),
-                    ),
-            )
     }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
+        theme::set_scale(window.scale_factor());
         ui::settle(&[&self.scroll], &self.measured, window, cx);
         let mut tabs = div()
             .w(px(168.))
@@ -825,6 +792,7 @@ impl Render for SettingsView {
                     .child(tab.name()),
             );
         }
+        let name = self.tab.name();
         let content = match self.tab {
             Tab::General => self.general(&t, cx),
             Tab::Sources => self.sources(&t, cx),
@@ -868,9 +836,9 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .pb(px(22.))
-                            .text_size(px(text::TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.tab.name()),
+                            .text_size(px(text::DISPLAY))
+                            .line_height(px(32.))
+                            .child(heading::mixed(name, &heading::some_letters(name, 0.3), t.ink)),
                     )
                     .child(content))
                     .children(ui::scrollbar(&self.scroll, &t)),
@@ -983,61 +951,16 @@ fn switch(id: impl Into<gpui::ElementId>, on: bool, t: &Theme) -> Stateful<Div> 
         .flex()
         .when(on, |el| el.justify_end())
         .rounded_full()
-        .bg(if on { t.accent } else { t.control_off })
+        .bg(if on { t.ink } else { t.control_off })
         .cursor_pointer()
-        .child(div().size(px(18.)).rounded_full().bg(if on { t.on_accent } else { t.raise }))
+        .child(div().size(px(18.)).rounded_full().bg(t.bg))
 }
 
-/// The track a set of mutually exclusive choices sits on.
-fn segmented(t: &Theme) -> Div {
-    div()
-        .flex()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(9.))
-        .bg(t.fill)
-        .border_1()
-        .border_color(t.line)
-}
-
-fn segment(
-    id: impl Into<gpui::ElementId>,
-    name: impl Into<SharedString>,
-    chosen: bool,
-    t: &Theme,
-) -> Stateful<Div> {
-    let picked = t.segment;
-    div()
-        .id(id)
-        .reachable(t)
-        .h(px(28.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .text_size(px(text::SMALL))
-        .text_color(if chosen { t.ink } else { t.ink2 })
-        .cursor_pointer()
-        .when(chosen, |el| el.bg(picked).font_weight(FontWeight::MEDIUM))
-        .child(name.into())
+/// A set of mutually exclusive choices, side by side.
+fn segmented() -> Div {
+    div().flex().gap(px(6.))
 }
 
 fn button(id: impl Into<gpui::ElementId>, name: &'static str, t: &Theme) -> Stateful<Div> {
-    let fill = t.fill;
-    div()
-        .id(id)
-        .reachable(t)
-        .h(px(30.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(7.))
-        .border_1()
-        .border_color(t.line)
-        .text_size(px(text::SMALL))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(move |style| style.bg(fill))
-        .active(|style| style.opacity(0.75))
-        .child(name)
+    ui::button(id, false, t).h(px(30.)).px(px(14.)).child(name)
 }

@@ -11,8 +11,8 @@
 //!   reports its token use.
 
 use crate::model::{Harness, Session};
-use crate::sources::{any_ms, json_lines, tool_target, typed_prompt, walk, Found};
-use crate::transcript::Event;
+use crate::sources::{any_ms, json_lines, typed_prompt, walk, Found};
+use crate::transcript::{compare, Entry, Event, Lines};
 use anyhow::Result;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -44,8 +44,8 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
     Ok(Some(found.session(Harness::Grok, &id, &path.to_string_lossy())))
 }
 
-pub fn events(session: &Session) -> Result<Vec<Event>> {
-    Ok(read(Path::new(&session.source))?.into_events())
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
+    Ok(read(Path::new(&session.source))?.into_entries())
 }
 
 fn summary(updates: &Path) -> Value {
@@ -66,6 +66,26 @@ fn folder_of(updates: &Path, summary: &Value) -> Option<String> {
     }
     let name = encoded.file_name()?.to_str()?;
     super::file_uri_path(&format!("file://{name}"))
+}
+
+/// Whether a tool call failed, and what it changed: files are sent as the
+/// text before and after.
+fn how_it_went(update: &Value, ts: i64, found: &mut Found) {
+    let failed = match update["status"].as_str() {
+        Some("failed") => Some(true),
+        Some("completed") => Some(false),
+        _ => None,
+    };
+    let mut lines = None;
+    for part in update["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "diff") {
+        let changed = part["newText"].as_str().and_then(|new| compare(part["oldText"].as_str().unwrap_or(""), new));
+        let Some(changed) = changed else {
+            lines = None;
+            break;
+        };
+        lines = Some(lines.unwrap_or(Lines::default()).and(changed));
+    }
+    found.events.ended(update["toolCallId"].as_str().unwrap_or(""), ts, failed, lines);
 }
 
 fn read(path: &Path) -> Result<Found> {
@@ -128,10 +148,11 @@ fn read(path: &Path) -> Result<Found> {
                 let name = meta["x.ai/tool"]["name"]
                     .as_str()
                     .or_else(|| update["title"].as_str())
-                    .unwrap_or("tool")
-                    .to_string();
-                found.push(ts, Event::Tool { name, target: tool_target(&update["rawInput"]) });
+                    .unwrap_or("tool");
+                found.call(ts, &update["toolCallId"], name, &update["rawInput"]);
+                how_it_went(update, ts, &mut found);
             }
+            Some("tool_call_update") => how_it_went(update, ts, &mut found),
             Some("turn_completed") => {
                 flush(&mut pending, &mut found);
                 let usage = &update["usage"];
@@ -185,7 +206,7 @@ mod tests {
         assert_eq!(session.cwd, "/workspace/fetchkit");
         assert_eq!(session.first_prompt, "Add a retry to fetch.");
         assert_eq!((session.tokens_in, session.tokens_cached, session.tokens_out), (7250, 40960, 1630));
-        let events = events(&session).unwrap();
+        let events = crate::transcript::events(&session).unwrap();
         assert!(matches!(&events[2], Event::Tool { name, target } if name == "read_file" && target.as_deref() == Some("/workspace/fetchkit/fetch.go")));
     }
 }

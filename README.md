@@ -20,29 +20,42 @@ scrolling through transcripts.
 ## Features
 
 - **A small, fast native app.** Built in Rust with [GPUI](https://www.gpui.rs).
-  It opens with your sessions already on screen and stays out of the way in
-  the menu bar.
+  It opens with your sessions already on screen.
 - **Fast search.** Type anywhere in the window to search titles, projects,
   summaries and every message in every session, with results as you type.
 - **Summaries by default.** Once a session goes quiet, Scrollback writes a
   title, a short summary, how it ended and anything left to pick up. Sessions
   you are still working in are summarised as you go. Claude Haiku writes them
   unless you choose Ollama or another service.
-- **Transcripts grouped by step.** Open a session to read it as the steps the
-  summary describes, each folding open to the turns behind it.
+- **Read it as a conversation.** Open a session to see what you asked, what the
+  agent answered and the files it changed, under the steps the summary
+  describes. The work in between folds into one line.
 - **One-step resume.** Copy the command that reopens a session in the tool it
   came from.
 - **Find and export.** Find text inside a session (⌘F), or save it as
   Markdown (⇧⌘E, or `scrollback export`).
-- **Open at login.** Start in the menu bar when you log in.
-- **Activity.** Your week at a glance: time in use each day, which tools you
-  used, and the open ends still waiting.
-- **Menu bar popover.** Recent summaries and the week's activity, a click
-  away, without opening the window.
+- **Open at login.** Start Scrollback when you log in.
+- **Activity.** Time in use, an estimate of what the tokens would cost at
+  pay-as-you-go prices, and the tokens themselves, by day and by project,
+  tool and model. It also lists the sessions that took the most, how
+  sessions ended, what is still open, and which days you work. The estimate
+  is not a bill: a subscription covers most use.
+- **Optional menu bar menu.** Off unless you switch it on in Settings. It
+  keeps Scrollback writing summaries after its window is closed.
 - **Read-only and local.** Scrollback never writes to your tools' files, and
   its index stays on your computer.
 
 ## Screenshots
+
+### Activity
+
+Where the time and tokens went over a week, a month, three months or
+everything so far, with what it would have cost at pay-as-you-go prices.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/activity-dark.png">
+  <img src="docs/screenshots/activity-light.png" alt="The Activity view: a written summary, four headline figures and time by week for the last 90 days">
+</picture>
 
 ### First run
 
@@ -53,31 +66,6 @@ summaries should be written automatically.
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/intro-dark.png">
   <img src="docs/screenshots/intro-light.png" alt="The first-run screen, listing the sources found">
 </picture>
-
-### Menu bar
-
-A click on the menu bar icon opens recent summaries, or the week at a glance.
-
-<table>
-  <tr>
-    <th>Recent</th>
-    <th>Activity</th>
-  </tr>
-  <tr>
-    <td>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popover-recent-dark.png">
-  <img src="docs/screenshots/popover-recent-light.png" alt="The menu bar popover's recent sessions">
-</picture>
-    </td>
-    <td>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popover-activity-dark.png">
-  <img src="docs/screenshots/popover-activity-light.png" alt="The menu bar popover's week of activity">
-</picture>
-    </td>
-  </tr>
-</table>
 
 ## Sources
 
@@ -243,3 +231,7 @@ command line.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The headings are set in Geist and Geist Pixel by Vercel, with tighter spacing
+(`scripts/tighten-fonts.py`). They are under the
+[SIL Open Font License](crates/app/assets/fonts/OFL.txt).

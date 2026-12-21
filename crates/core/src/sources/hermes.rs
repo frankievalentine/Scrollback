@@ -16,8 +16,8 @@
 //! not read.
 
 use crate::model::{Harness, Session};
-use crate::sources::{tool_target, typed_prompt, Found};
-use crate::transcript::Event;
+use crate::sources::{typed_prompt, Found};
+use crate::transcript::{Entry, Event};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
@@ -75,9 +75,9 @@ pub fn scan() -> Result<Vec<Session>> {
     Ok(sessions)
 }
 
-pub fn events(session: &Session) -> Result<Vec<Event>> {
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
     let db = open(Path::new(&session.source))?;
-    Ok(messages(&db, &session.id)?.into_events())
+    Ok(messages(&db, &session.id)?.into_entries())
 }
 
 /// One row of `sessions`, reading only the columns this version has.
@@ -161,7 +161,7 @@ fn messages(db: &Connection, id: &str) -> Result<Found> {
                 for call in calls.as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let name = function["name"].as_str().or_else(|| call["name"].as_str()).unwrap_or("tool");
-                    found.push(ts, Event::Tool { name: name.to_string(), target: tool_target(&function["arguments"]) });
+                    found.call(ts, &call["id"], name, &function["arguments"]);
                 }
             }
             _ => {}
@@ -199,7 +199,7 @@ mod tests {
         drop(db);
         let db = open(&path).unwrap();
         let found = messages(&db, "20250305_091523_a1b2c3d4").unwrap();
-        let events = found.into_events();
+        let events: Vec<Event> = found.into_entries().into_iter().map(|entry| entry.event).collect();
         assert_eq!(events.len(), 3, "the replaced reply is left out");
         assert!(matches!(&events[1], Event::Tool { name, target } if name == "read_file" && target.as_deref() == Some("src/parse.rs")));
         let mut stmt = db.prepare("select * from sessions").unwrap();

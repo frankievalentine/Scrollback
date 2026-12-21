@@ -4,7 +4,7 @@
 
 use crate::theme::{text, Theme, mono, UI_FONT};
 use gpui::{
-    div, prelude::*, px, AnyElement, Div, Font, FontStyle, FontWeight, Hsla, InteractiveText,
+    div, prelude::*, px, AnyElement, Div, Font, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText,
     SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -244,15 +244,80 @@ fn inline<'a>(events: &mut Peekable<Parser<'a>>, enclosed: bool) -> Inline {
 }
 
 /// Hands out element ids for linked text, unique within one rendered reply.
-struct Ids {
+struct Ids<'a> {
     seed: usize,
     next: usize,
+    mark: Option<&'a Mark>,
+}
+
+/// Text to pick out wherever it appears, and how.
+pub struct Mark {
+    pub text: String,
+    pub style: HighlightStyle,
+}
+
+impl Mark {
+    /// Where `text` holds what is looked for, whatever its case.
+    pub fn places(&self, text: &str) -> Vec<Range<usize>> {
+        places(text, &self.text)
+    }
+}
+
+/// Every place in `text` that reads the same as `needle`, whatever the case.
+pub fn places(text: &str, needle: &str) -> Vec<Range<usize>> {
+    let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    // Changing case can change how long a letter is, so each keeps the place
+    // it came from.
+    let letters: Vec<(char, usize, usize)> = text
+        .char_indices()
+        .flat_map(|(at, c)| c.to_lowercase().map(move |lower| (lower, at, at + c.len_utf8())))
+        .collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + needle.len() <= letters.len() {
+        let here = &letters[at..at + needle.len()];
+        if here.iter().zip(&needle).all(|((c, ..), wanted)| c == wanted) {
+            found.push(here[0].1..here[here.len() - 1].2);
+            at += needle.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+/// Give the runs covering `places` the mark's colours.
+fn marked(runs: Vec<TextRun>, places: &[Range<usize>], style: &HighlightStyle) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + places.len() * 2);
+    let mut at = 0;
+    for run in runs {
+        let end = at + run.len;
+        while at < end {
+            let place = places.iter().find(|place| place.end > at);
+            let (to, on) = match place {
+                Some(place) if place.start <= at => (place.end.min(end), true),
+                Some(place) => (place.start.min(end), false),
+                None => (end, false),
+            };
+            let mut piece = TextRun { len: to - at, ..run.clone() };
+            if on {
+                piece.color = style.color.unwrap_or(piece.color);
+                piece.background_color = style.background_color.or(piece.background_color);
+            }
+            out.push(piece);
+            at = to;
+        }
+    }
+    out
 }
 
 /// Draw parsed markdown as a column. `seed` must differ between replies shown
 /// at once, so that links in each can be told apart.
-pub fn render(nodes: &[Node], t: &Theme, color: Hsla, seed: usize) -> Div {
-    let mut ids = Ids { seed, next: 0 };
+pub fn render(nodes: &[Node], t: &Theme, color: Hsla, seed: usize, mark: Option<&Mark>) -> Div {
+    let mut ids = Ids { seed, next: 0, mark };
     column(nodes, t, color, &mut ids)
 }
 
@@ -285,7 +350,11 @@ fn column(nodes: &[Node], t: &Theme, color: Hsla, ids: &mut Ids) -> Div {
                 .text_size(px(text::CAPTION))
                 .line_height(px(18.))
                 .text_color(t.ink)
-                .child(SharedString::from(code.clone()))
+                .child(match ids.mark {
+                    Some(mark) => StyledText::new(SharedString::from(code.clone()))
+                        .with_highlights(mark.places(code).into_iter().map(|place| (place, mark.style))),
+                    None => StyledText::new(SharedString::from(code.clone())),
+                })
                 .into_any_element(),
             Node::List(start, items) => {
                 let mut list = div().flex().flex_col().gap(px(5.));
@@ -382,6 +451,9 @@ fn rich(text: &Inline, t: &Theme, color: Hsla, weight: FontWeight, ids: &mut Ids
             links.push((at..at + span.len, url.clone()));
         }
         at += span.len;
+    }
+    if let Some(mark) = ids.mark {
+        runs = marked(runs, &mark.places(&text.text), &mark.style);
     }
     let styled = StyledText::new(SharedString::from(text.text.clone())).with_runs(runs);
     if links.is_empty() {
@@ -556,5 +628,25 @@ mod tests {
         ] {
             check(&parse(source));
         }
+    }
+
+    #[test]
+    fn found_text_is_marked_whatever_its_case() {
+        assert_eq!(places("Rate limit, rate", "RATE"), [0..4, 12..16]);
+        assert_eq!(places("École", "é"), [0..2]);
+        assert!(places("anything", "").is_empty());
+        let run = |len| TextRun {
+            len,
+            font: gpui::font("x"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let style = HighlightStyle { background_color: Some(gpui::red()), ..Default::default() };
+        // A place that crosses from one run into the next.
+        let runs = marked(vec![run(4), run(6)], &[2..6], &style);
+        let shape: Vec<_> = runs.iter().map(|r| (r.len, r.background_color.is_some())).collect();
+        assert_eq!(shape, [(2, false), (2, true), (2, true), (4, false)]);
     }
 }

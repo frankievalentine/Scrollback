@@ -16,7 +16,7 @@
 
 use crate::model::{Harness, Session};
 use crate::sources::{any_ms, json_lines, tool_target, typed_prompt, walk, Found};
-use crate::transcript::Event;
+use crate::transcript::{Entry, Event};
 use anyhow::Result;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -43,8 +43,8 @@ pub fn parse(path: &Path) -> Result<Option<Session>> {
     Ok(Some(found.session(Harness::Fx, &id, &path.to_string_lossy())))
 }
 
-pub fn events(session: &Session) -> Result<Vec<Event>> {
-    Ok(read(Path::new(&session.source))?.into_events())
+pub fn entries(session: &Session) -> Result<Vec<Entry>> {
+    Ok(read(Path::new(&session.source))?.into_entries())
 }
 
 fn session_id(path: &Path) -> String {
@@ -151,7 +151,20 @@ fn piece(kind: &str, data: &Value, ts: i64, found: &mut Found) {
         "tool_call" => {
             let name = data["tool_name"].as_str().unwrap_or("tool").to_string();
             let target = tool_target(&data["arguments_json"]).or_else(|| tool_target(&data["arguments"]));
-            found.push(ts, Event::Tool { name, target });
+            let args = match data["arguments_json"].is_null() {
+                true => &data["arguments"],
+                false => &data["arguments_json"],
+            };
+            let lines = crate::transcript::lines_changed(args);
+            found.events.call(ts, data["call_id"].as_str(), &name, target, lines);
+        }
+        "tool_result" => {
+            let failed = match data["status"].as_str() {
+                Some("failure") => Some(true),
+                Some("success") => Some(false),
+                _ => None,
+            };
+            found.events.ended(data["call_id"].as_str().unwrap_or(""), ts, failed, None);
         }
         "interruption" => found.push(ts, Event::Note("the turn was interrupted".to_string())),
         "turn_completed" | "turn_end" => usage(&data["turn_summary"]["token_progress"], found),
@@ -201,7 +214,7 @@ mod tests {
         assert_eq!(session.cwd, "/p/app");
         assert_eq!(session.model.as_deref(), Some("zai/glm-5.2"));
         assert_eq!((session.user_turns, session.assistant_turns, session.tool_calls), (1, 1, 1));
-        let events = events(&session).unwrap();
+        let events = crate::transcript::events(&session).unwrap();
         assert!(matches!(&events[1], Event::Tool { name, target } if name == "shell" && target.as_deref() == Some("cargo test")));
         assert!(matches!(&events[2], Event::Reply(text) if text == "A long reply kept apart."));
     }

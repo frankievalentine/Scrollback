@@ -6,6 +6,7 @@ pub mod activity;
 pub mod config;
 pub mod export;
 pub mod model;
+pub mod prices;
 pub mod provider;
 pub mod secrets;
 pub mod search;
@@ -13,6 +14,7 @@ pub mod sources;
 pub mod store;
 pub mod summarize;
 pub mod transcript;
+pub mod usage;
 
 pub use activity::Activity;
 pub use config::{Config, QUIET_MINUTES};

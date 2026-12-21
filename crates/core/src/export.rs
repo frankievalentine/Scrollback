@@ -2,13 +2,13 @@
 //! when there is one, and the whole conversation, for keeping or sharing.
 
 use crate::model::Session;
-use crate::transcript::{self, Block};
+use crate::transcript::{self, Block, Call};
 use anyhow::Result;
 use chrono::{Local, TimeZone};
 
 /// Read the session from its source and write it out.
 pub fn markdown(session: &Session) -> Result<String> {
-    let blocks = transcript::blocks(transcript::events(session)?);
+    let blocks = transcript::blocks(transcript::entries(session)?);
     Ok(render(session, &blocks))
 }
 
@@ -82,7 +82,7 @@ pub fn render(session: &Session, blocks: &[Block]) -> String {
             Block::Reply(text) => out.push_str(&format!("\n### Agent\n\n{}\n", text.trim())),
             Block::Tools(calls) => {
                 out.push('\n');
-                for (name, target) in calls {
+                for Call { name, target, .. } in calls {
                     match target {
                         Some(target) => out.push_str(&format!("- `{name}` {target}\n")),
                         None => out.push_str(&format!("- `{name}`\n")),
@@ -107,7 +107,10 @@ mod tests {
         session.cwd = "/p/app".into();
         let blocks = vec![
             Block::Prompt("Why does login loop?".into()),
-            Block::Tools(vec![("Read".into(), Some("src/auth.rs".into())), ("Bash".into(), None)]),
+            Block::Tools(vec![
+                Call { name: "Read".into(), target: Some("src/auth.rs".into()), ..Call::default() },
+                Call { name: "Bash".into(), ..Call::default() },
+            ]),
             Block::Reply("The cookie was never set.".into()),
         ];
         let text = render(&session, &blocks);
