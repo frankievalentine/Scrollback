@@ -212,7 +212,7 @@ impl Home {
             .flex_col()
             .child(
                 // Clear of the window's close, minimise and zoom buttons.
-                ui::wordmark(t).h(px(46.)).flex_shrink_0().pl(px(88.)),
+                ui::wordmark(t, 0.).h(px(46.)).flex_shrink_0().pl(px(88.)),
             )
             .child(
                 div().relative().flex_1().min_h(px(0.)).child(
@@ -347,7 +347,7 @@ impl Home {
                     .when(!blurb.is_empty(), |el| {
                         el.child(div().text_color(t.ink2).one_line().child(blurb))
                     })
-                    .child(facts(session, t, true, true)),
+                    .child(facts(session, t, true, true, false)),
             );
         }
         let total = self.sessions.len();

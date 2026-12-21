@@ -17,7 +17,7 @@ use crate::theme::{claude_orange, line_up, mono, text, Face, Theme, UI_FONT};
 use crate::ui::{self, OneLine, Reachable};
 use reader::Reading;
 use chrono::{DateTime, Local, TimeZone};
-use gpui::{
+use gpui::{AnimationExt as _,
     div, img, list, prelude::*, px, svg, AnyElement, App, ClipboardItem, Context, Div, FocusHandle,
     FontWeight, HighlightStyle, Hsla, ImageSource, KeyDownEvent, ListAlignment, ListState, Resource, SharedString,
     StyledText, UnderlineStyle, Window,
@@ -33,6 +33,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the window looks for new or changed sessions.
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// From this window width the list has room for each session's model,
+/// tokens and lines changed.
+const WIDE: f32 = 1100.;
 /// From the edge of the main column to its text: the column's own margin,
 /// and the room the selected session's outline takes around the text.
 const GUTTER: f32 = 52.;
@@ -76,7 +79,7 @@ enum View {
 enum Row {
     /// A day, a search, or the messages found: its words, which of its
     /// letters are in pixels, and what is under it.
-    Header { text: SharedString, pixels: Vec<Range<usize>>, count: String },
+    Header { text: SharedString, pixels: Vec<Range<usize>>, count: Vec<String> },
     /// An index into `Home::hits`.
     Session(usize),
     /// An index into `Home::message_hits`.
@@ -232,6 +235,11 @@ impl Home {
         if first_run && !summaries_ready {
             home.config.auto_summarize = false;
         }
+        // The day heading pinned over the list follows the scrolling.
+        let this = cx.entity().downgrade();
+        home.list.set_scroll_handler(move |_, _, cx| {
+            this.update(cx, |_, cx| cx.notify()).ok();
+        });
         home.recompute();
         home.pump_summaries(cx);
 
@@ -365,21 +373,22 @@ impl Home {
             self.rows.push(Row::Header {
                 pixels: std::iter::once(0..query.len()).collect(),
                 text: query.into(),
-                count: counted(self.hits.len(), "session"),
+                count: vec![counted(self.hits.len(), "session")],
             });
         }
         for (i, hit) in self.hits.iter().enumerate() {
             if grouped_by_day {
                 let day = day_label(self.sessions[hit.index].updated_ms);
                 if day != last_day {
-                    let sessions = self.hits[i..]
+                    let sessions: Vec<&Session> = self.hits[i..]
                         .iter()
-                        .take_while(|hit| day_label(self.sessions[hit.index].updated_ms) == day)
-                        .count();
+                        .map(|hit| &self.sessions[hit.index])
+                        .take_while(|session| day_label(session.updated_ms) == day)
+                        .collect();
                     self.rows.push(Row::Header {
                         pixels: heading::some_letters(&day, heading::share_for_day(&day)),
                         text: day.clone().into(),
-                        count: counted(sessions, "session"),
+                        count: day_totals(&sessions),
                     });
                     last_day = day;
                 }
@@ -390,7 +399,7 @@ impl Home {
             self.rows.push(Row::Header {
                 pixels: heading::some_letters("In messages", 0.3),
                 text: "In messages".into(),
-                count: counted(self.message_hits.len(), "message"),
+                count: vec![counted(self.message_hits.len(), "message")],
             });
             self.rows
                 .extend((0..self.message_hits.len()).map(Row::Message));
@@ -721,8 +730,13 @@ impl Home {
         // Mac) belong to the menus and arrive as their commands; only the one
         // with backspace is handled here.
         let ours = !event.keystroke.modifiers.secondary(cx) || event.keystroke.key == "backspace";
-        if ours {
+        // Typing passes on, so the system hands over the text itself; see
+        // `take_text`.
+        let typing = ui::types_text(&event.keystroke) && self.takes_typing();
+        if ours && !typing {
             cx.stop_propagation();
+        }
+        if ours {
             self.typed_at = Instant::now();
         }
         if self.first_run {
@@ -752,19 +766,8 @@ impl Home {
                 "escape" => self.show_sessions(cx),
                 "left" => self.step_range(-1, cx),
                 "right" => self.step_range(1, cx),
-                _ => {
-                    // Typing starts a search, which belongs to the feed.
-                    let types = !(mods.platform || mods.control || mods.function)
-                        && keystroke.key_char.as_deref().is_some_and(|typed| {
-                            !typed.is_empty() && !typed.chars().any(char::is_control)
-                        });
-                    if types {
-                        self.view = View::Sessions;
-                        self.query.push_str(keystroke.key_char.as_deref().unwrap_or(""));
-                        self.recompute();
-                        cx.notify();
-                    }
-                }
+                // Typing starts a search, in `take_text`.
+                _ => {}
             }
             return;
         }
@@ -773,7 +776,10 @@ impl Home {
             // Tab moves between controls, so opening a search result into
             // its full card is on the space bar when nothing is being typed
             // mid-word: shift-space, to keep plain space for the search.
-            "space" if mods.shift => self.toggle_expanded(cx),
+            "space" if mods.shift => {
+                cx.stop_propagation();
+                self.toggle_expanded(cx);
+            }
             "down" => self.move_selection(1, cx),
             "up" => self.move_selection(-1, cx),
             // On a message result, enter goes to that message.
@@ -798,22 +804,15 @@ impl Home {
                 self.recompute();
                 cx.notify();
             }
-            _ => {
-                // Anything that types a character goes into the search.
-                if mods.platform || mods.control || mods.function {
-                    return;
-                }
-                let Some(typed) = keystroke.key_char.as_deref() else {
-                    return;
-                };
-                if typed.is_empty() || typed.chars().any(char::is_control) {
-                    return;
-                }
-                self.query.push_str(typed);
-                self.recompute();
-                cx.notify();
-            }
+            // Anything typed goes into the search, through `take_text`.
+            _ => {}
         }
+    }
+
+    /// Whether typed text has somewhere to go: the search, or the find
+    /// field of an open conversation.
+    fn takes_typing(&self) -> bool {
+        !self.first_run && (self.reading.is_none() || self.finding())
     }
 
     fn sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
@@ -911,7 +910,7 @@ impl Home {
             .bg(t.rail)
             .border_r_1()
             .border_color(t.line)
-            .child(ui::wordmark(t).px(px(10.)))
+            .child(ui::wordmark(t, 1.).gap(px(6.)).px(px(10.)))
             .child(views)
             // The lists scroll on their own, so the settings and status
             // below stay in view however many sources and projects there are.
@@ -1088,6 +1087,42 @@ impl Home {
                         // where the headings under them do.
                         .child(div().flex_1().min_w(px(0.)).ml(px(-3.)).child(field))
                         .child(ui::small_mono(text::LEAD, t).flex_shrink_0().child(hint)),
+                ),
+        )
+    }
+
+    /// The heading of the day at the top of the list, held there once its
+    /// own heading has scrolled away, so it is always clear which day the
+    /// sessions in view are from.
+    fn pinned_day(&self, t: &Theme) -> Option<impl IntoElement> {
+        if !self.query.trim().is_empty() {
+            return None;
+        }
+        let top = self.list.logical_scroll_top();
+        let at = self.rows.get(..=top.item_ix)?.iter().rposition(|row| matches!(row, Row::Header { .. }))?;
+        let Row::Header { text, pixels, count } = &self.rows[at] else { return None };
+        // Until the heading's own words go under the top edge, it shows itself.
+        let margin = if at == 0 { 30. } else { 40. };
+        if at == top.item_ix && top.offset_in_item <= px(margin) {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .occlude()
+                .child(
+                    // Placed like the rows under it.
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .max_w(px(924.))
+                        .px(px(32.))
+                        .child(div().mx(px(20.)).pt(px(14.)).pb(px(8.)).bg(t.bg).child(day_heading(text, pixels, count, t))),
                 ),
         )
     }
@@ -1332,21 +1367,15 @@ impl Home {
                                         t,
                                     )),
                             )
-                            .children(
-                                session
-                                    .summary
-                                    .as_ref()
-                                    .map(|summary| {
-                                        outcome_mark(summary, false, t)
-                                            .relative()
-                                            .top(line_up(Face::Ui, text::SMALL, Face::Ui, text::LEAD))
-                                    }),
-                            ),
+                            .children(session_mark(session, ("running", hit), t).map(|mark| {
+                                mark.relative()
+                                    .top(line_up(Face::Ui, text::SMALL, Face::Ui, text::LEAD))
+                            })),
                     )
                     .when(!blurb.is_empty(), |el| {
                         el.child(div().text_color(t.ink2).line_clamp(1).text_ellipsis().child(blurb))
                     })
-                    .child(facts(session, t, false, true)),
+                    .child(facts(session, t, false, true, self.width >= WIDE)),
             ))
     }
 
@@ -1381,10 +1410,9 @@ impl Home {
                     .justify_between()
                     .gap(px(12.))
                     // The heading above says the day; a search has none.
-                    .child(facts(session, t, searching, true).flex_1().min_w(px(0.)))
-                    .children(session.summary.as_ref().map(|summary| {
-                        outcome_mark(summary, false, t)
-                            .relative()
+                    .child(facts(session, t, searching, true, self.width >= WIDE).flex_1().min_w(px(0.)))
+                    .children(session_mark(session, ("running-card", hit), t).map(|mark| {
+                        mark.relative()
                             .top(-line_up(Face::Mono, text::CAPTION, Face::Ui, text::SMALL))
                     })),
             )
@@ -1520,6 +1548,26 @@ impl Home {
     }
 }
 
+impl ui::TakesText for Home {
+    fn take_text(&mut self, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_typing() {
+            return;
+        }
+        self.typed_at = Instant::now();
+        if self.reading.is_some() {
+            self.type_into_find(text, cx);
+            return;
+        }
+        // Typing on the Activity page starts a search, which belongs to the feed.
+        self.view = View::Sessions;
+        self.query.push_str(text);
+        self.recompute();
+        cx.notify();
+    }
+}
+
+crate::takes_typing!(Home);
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
@@ -1610,13 +1658,20 @@ impl Render for Home {
                         el.child(self.activity_view(&t, cx))
                     })
                     .when(self.reading.is_none() && self.view == View::Sessions, |el| {
-                        el.child(self.search_bar(&t, cx))
-                            .child(div().flex_1().min_h(px(0.)).child(feed))
+                        el.child(self.search_bar(&t, cx)).child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(feed)
+                                .children(self.pinned_day(&t)),
+                        )
                     }),
             );
         let root = Self::commands(div(), cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .child(ui::text_input(&self.focus, cx.entity()))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| ui::pointer_used(&this.focus, window, cx)),
@@ -1661,7 +1716,7 @@ pub(crate) fn counted(n: usize, what: &str) -> String {
 
 /// A day's heading, with how many sessions it has at the right and a rule
 /// under both.
-fn day_heading(text: &SharedString, pixels: &[Range<usize>], count: &str, t: &Theme) -> Div {
+fn day_heading(text: &SharedString, pixels: &[Range<usize>], count: &[String], t: &Theme) -> Div {
     div()
         .flex()
         .justify_between()
@@ -1685,11 +1740,71 @@ fn day_heading(text: &SharedString, pixels: &[Range<usize>], count: &str, t: &Th
                 .relative()
                 .top(line_up(Face::Mono, text::CAPTION, Face::Show, text::DISPLAY))
                 .flex_shrink_0()
+                .flex()
+                .gap(px(18.))
                 .font_family(mono())
                 .text_size(px(text::CAPTION))
                 .text_color(t.ink3)
-                .child(count.to_string()),
+                .children(count.iter().map(|figure| div().child(figure.clone()))),
         )
+}
+
+/// What a day came to: its sessions, the time spent in them and the tokens
+/// they used.
+fn day_totals(sessions: &[&Session]) -> Vec<String> {
+    let mut figures = vec![counted(sessions.len(), "session")];
+    let time: i64 = sessions.iter().map(|s| s.duration_ms()).sum();
+    if time >= 60_000 {
+        figures.push(duration_label(time));
+    }
+    let tokens: u64 = sessions.iter().map(|s| tokens_of(s)).sum();
+    if tokens > 0 {
+        figures.push(format!("{} tokens", compact_number(tokens)));
+    }
+    figures
+}
+
+/// New tokens a session used, sub-agents included: what the work took,
+/// leaving out context re-read from the cache.
+pub(crate) fn tokens_of(session: &Session) -> u64 {
+    session.token_use().iter().map(|used| used.tokens.new_tokens()).sum()
+}
+
+/// Whether the session is still going: it was written to in the last few
+/// minutes. The list is looked at again every minute, so the mark goes
+/// once it has been quiet that long.
+pub(crate) fn running(session: &Session) -> bool {
+    const QUIET: i64 = 3 * 60_000;
+    chrono::Utc::now().timestamp_millis() - session.updated_ms < QUIET
+}
+
+/// What to say about where a session stands: running now, or how it ended
+/// when a summary says so.
+pub(crate) fn session_mark(session: &Session, id: impl Into<gpui::ElementId>, t: &Theme) -> Option<Div> {
+    if running(session) {
+        let accent = t.accent;
+        return Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(7.))
+                .font_family(UI_FONT)
+                .text_size(px(text::SMALL))
+                .text_color(t.ink2)
+                .child(
+                    div().size(px(9.)).flex_shrink_0().rounded_full().bg(accent).with_animation(
+                        id,
+                        gpui::Animation::new(Duration::from_millis(1600))
+                            .repeat()
+                            .with_easing(gpui::pulsating_between(0.35, 1.)),
+                        |dot, delta| dot.opacity(delta),
+                    ),
+                )
+                .child("Running now"),
+        );
+    }
+    session.summary.as_ref().map(|summary| outcome_mark(summary, false, t))
 }
 
 /// An outlined box of rows: what it lists, and what its figures are.
@@ -1926,7 +2041,7 @@ fn mark(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
 /// The line of small facts under a session: source, project, how long, when
 /// if asked, and branch. In `columns` each has a fixed width, so that a list
 /// of sessions lines up.
-pub(crate) fn facts(session: &Session, t: &Theme, with_time: bool, columns: bool) -> Div {
+pub(crate) fn facts(session: &Session, t: &Theme, with_time: bool, columns: bool, more: bool) -> Div {
     let cell = |wide: f32, text: String| {
         let cell = div().flex_shrink_0().max_w(px(wide)).one_line().child(text);
         if columns { cell.w(px(wide)) } else { cell }
@@ -1947,12 +2062,35 @@ pub(crate) fn facts(session: &Session, t: &Theme, with_time: bool, columns: bool
         .child(logo(session.origin, t, 14.))
         .child(cell(82., session.origin.name().to_string()))
         .child(cell(92., session.project().to_string()))
+        .when(more, |el| {
+            el.child(cell(78., session.model.as_deref().map(scrollback_core::prices::display).unwrap_or_default()))
+        })
         .child(cell(76., length))
+        .when(more, |el| {
+            let tokens = tokens_of(session);
+            el.child(cell(40., if tokens > 0 { compact_number(tokens) } else { String::new() }))
+                .child(changed_lines(session, t))
+        })
         .when(with_time, |el| {
             let day = day_label(session.updated_ms).to_lowercase();
             el.child(div().flex_shrink_0().child(format!("{day} {}", clock(session.updated_ms))))
         })
         .child(div().flex_1().min_w(px(0.)).one_line().child(branch.unwrap_or_default().to_string()))
+}
+
+/// Lines the session added and took away, in green and red; blank when
+/// it changed no files.
+fn changed_lines(session: &Session, t: &Theme) -> Div {
+    let cell = div().w(px(76.)).flex_shrink_0().flex().gap(px(8.)).one_line();
+    if session.lines_added + session.lines_removed == 0 {
+        return cell;
+    }
+    cell.when(session.lines_added > 0, |el| {
+        el.child(div().text_color(t.added).child(format!("+{}", session.lines_added)))
+    })
+    .when(session.lines_removed > 0, |el| {
+        el.child(div().text_color(t.removed).child(format!("−{}", session.lines_removed)))
+    })
 }
 
 /// How text that matched a search is marked: underlined in the accent colour.
@@ -2013,7 +2151,8 @@ pub(crate) fn duration_label(ms: i64) -> String {
     match minutes {
         0 => "under a minute".to_string(),
         1..=59 => format!("{minutes} min"),
-        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+        _ if minutes % 60 == 0 => format!("{}h", minutes / 60),
+        _ => format!("{}h {} min", minutes / 60, minutes % 60),
     }
 }
 
@@ -2081,6 +2220,13 @@ fn dirs_downloads() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hours_are_written_without_a_space() {
+        assert_eq!(duration_label(60 * 60_000), "1h");
+        assert_eq!(duration_label(129 * 60_000), "2h 9 min");
+        assert_eq!(duration_label(45 * 60_000), "45 min");
+    }
 
     #[test]
     fn the_resume_command_suits_the_shell() {

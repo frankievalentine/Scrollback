@@ -450,6 +450,21 @@ impl Home {
 
     /// Keys while the find field is open: typing, moving between matches,
     /// and closing it. Returns whether the key was the field's.
+    /// Whether typing goes into the find field: a conversation is open and
+    /// so is its find field.
+    pub(super) fn finding(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.find.is_some())
+    }
+
+    /// Typed text, into the find field when it is open.
+    pub(super) fn type_into_find(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(reading) = self.reading.as_mut() else { return };
+        let Some(find) = reading.find.as_mut() else { return };
+        find.query.push_str(text);
+        reading.search();
+        cx.notify();
+    }
+
     pub(super) fn find_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(reading) = self.reading.as_mut() else { return false };
         let Some(find) = reading.find.as_mut() else { return false };
@@ -481,12 +496,8 @@ impl Home {
                 if mods.secondary(cx) || mods.control || mods.function {
                     return false;
                 }
-                let Some(typed) = keystroke.key_char.as_deref() else { return true };
-                if typed.is_empty() || typed.chars().any(char::is_control) {
-                    return true;
-                }
-                find.query.push_str(typed);
-                reading.search();
+                // Typed text arrives through `type_into_find`.
+                return true;
             }
         }
         cx.notify();
@@ -807,7 +818,7 @@ impl Home {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .child(facts(session, t, true, false).flex_1().min_w(px(0.)))
+                    .child(facts(session, t, true, false, false).flex_1().min_w(px(0.)))
                     .children(session.summary.as_ref().map(|summary| outcome_mark(summary, false, t))),
             )
             .child(

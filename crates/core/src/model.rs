@@ -266,6 +266,10 @@ pub struct Session {
     /// conversation so far, so this dwarfs the other two and is kept apart.
     pub tokens_cached: u64,
     pub cost_usd: Option<f64>,
+    /// Lines the session's edits added to files and took away, as far as
+    /// its transcript records them. Filled in by the index.
+    pub lines_added: u32,
+    pub lines_removed: u32,
     /// Tokens by local day and model, as far as the harness records them.
     /// Empty when it records only totals; `token_use` then stands in.
     pub usage: Vec<TokenUse>,
@@ -303,6 +307,8 @@ impl Session {
             tokens_out: 0,
             tokens_cached: 0,
             cost_usd: None,
+            lines_added: 0,
+            lines_removed: 0,
             usage: Vec::new(),
             source: source.into(),
             parent: None,

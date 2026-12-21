@@ -134,6 +134,11 @@ pub fn control_key(
     if home.is_focused(window) {
         return false;
     }
+    // A text field let this pass to have its text handed over; it keeps
+    // the keyboard.
+    if TYPING_IN_FIELD.with(|typing| typing.replace(false)) {
+        return false;
+    }
     match key {
         "enter" | "space" => {
             cx.stop_propagation();
@@ -195,8 +200,8 @@ pub trait Reachable: InteractiveElement + Sized {
 
 impl<E: InteractiveElement + Sized> Reachable for E {}
 
-/// The app's mark and name.
-pub fn wordmark(t: &Theme) -> Div {
+/// The app's mark and name, the name lowered by `drop` against the mark.
+pub fn wordmark(t: &Theme, drop: f32) -> Div {
     div()
         .flex()
         .items_center()
@@ -204,6 +209,8 @@ pub fn wordmark(t: &Theme) -> Div {
         .child(svg().path("mark.svg").size(px(18.)).flex_shrink_0().text_color(t.accent))
         .child(
             div()
+                .relative()
+                .top(px(drop))
                 .font_family(SHOW_FONT)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(text::LEAD))
@@ -387,4 +394,121 @@ mod tests {
         assert!(cut.ends_with("abc/project"));
         assert!(cut.contains('…'));
     }
+}
+
+/// Whether a key press types text: a character, with no Command, Control
+/// or Fn held. Such keys are left to pass, so the system hands the text to
+/// [`text_input`]: what a key press carries is worked out from the key's
+/// position, which is wrong for keys sent by remote-control and
+/// accessibility tools, accents and other input methods.
+pub fn types_text(keystroke: &gpui::Keystroke) -> bool {
+    let mods = keystroke.modifiers;
+    !(mods.platform || mods.control || mods.function)
+        && keystroke
+            .key_char
+            .as_deref()
+            .is_some_and(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
+}
+
+thread_local! {
+    static TYPING_IN_FIELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called by a text field for a key press it lets pass to have its text
+/// handed over, so the window around it leaves the keyboard where it is.
+pub fn typing_in_field() {
+    TYPING_IN_FIELD.with(|typing| typing.set(true));
+}
+
+/// A view that takes typed text through [`text_input`].
+pub trait TakesText: Sized {
+    fn take_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// Lets the system hand `view` the text typed while `focus` has the
+/// keyboard. Placed anywhere inside the view.
+pub fn text_input<V: gpui::EntityInputHandler>(focus: &gpui::FocusHandle, view: gpui::Entity<V>) -> impl IntoElement {
+    let focus = focus.clone();
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, view), cx)
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Implements the system's text input for a [`TakesText`] view. Scrollback
+/// only ever adds typed text at the end, so there is no selection to
+/// report, and text still being composed shows once it is finished.
+#[macro_export]
+macro_rules! takes_typing {
+    ($view:ty) => {
+        impl gpui::EntityInputHandler for $view {
+            fn text_for_range(
+                &mut self,
+                _: std::ops::Range<usize>,
+                _: &mut Option<std::ops::Range<usize>>,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> Option<String> {
+                None
+            }
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> Option<gpui::UTF16Selection> {
+                Some(gpui::UTF16Selection { range: 0..0, reversed: false })
+            }
+            fn marked_text_range(
+                &self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> Option<std::ops::Range<usize>> {
+                None
+            }
+            fn unmark_text(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) {}
+            fn replace_text_in_range(
+                &mut self,
+                _: Option<std::ops::Range<usize>>,
+                text: &str,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !text.is_empty() {
+                    $crate::ui::TakesText::take_text(self, &text, window, cx);
+                }
+            }
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _: Option<std::ops::Range<usize>>,
+                _: &str,
+                _: Option<std::ops::Range<usize>>,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) {
+            }
+            fn bounds_for_range(
+                &mut self,
+                _: std::ops::Range<usize>,
+                bounds: gpui::Bounds<gpui::Pixels>,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> Option<gpui::Bounds<gpui::Pixels>> {
+                Some(bounds)
+            }
+            fn character_index_for_point(
+                &mut self,
+                _: gpui::Point<gpui::Pixels>,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> Option<usize> {
+                None
+            }
+        }
+    };
 }

@@ -139,6 +139,18 @@ impl Store {
         if !has_messages_time {
             db.execute("alter table sessions add column messages_for_ms integer", [])?;
         }
+        // Lines changed are counted when a session's messages are read, so
+        // every session is read again once when the columns arrive.
+        let has_lines = db
+            .prepare("select 1 from pragma_table_info('sessions') where name = 'lines_added'")?
+            .exists([])?;
+        if !has_lines {
+            db.execute_batch(
+                "alter table sessions add column lines_added integer not null default 0;
+                 alter table sessions add column lines_removed integer not null default 0;
+                 update sessions set messages_for_ms = null;",
+            )?;
+        }
         let has_active = db
             .prepare("select 1 from pragma_table_info('sessions') where name = 'active_ms'")?
             .exists([])?;
@@ -194,7 +206,8 @@ impl Store {
             "select harness, id, title, first_prompt, cwd, branch, model, started_ms,
                     updated_ms, user_turns, assistant_turns, tool_calls, tokens_in,
                     tokens_out, cost_usd, source, parent, summary, summary_for_ms, active_ms,
-                    tokens_cached, origin, via, via_title, active_days, usage
+                    tokens_cached, origin, via, via_title, active_days, usage,
+                    lines_added, lines_removed
              from sessions {filter} order by updated_ms desc"
         ))?;
         let rows = stmt.query_map([], |row| {
@@ -234,6 +247,8 @@ impl Store {
                 tokens_out: row.get::<_, i64>(13)? as u64,
                 tokens_cached: row.get::<_, i64>(20)? as u64,
                 cost_usd: row.get(14)?,
+                lines_added: row.get(26)?,
+                lines_removed: row.get(27)?,
                 source: row.get(15)?,
                 parent: row.get(16)?,
                 active_ms: row.get(19)?,
@@ -262,7 +277,7 @@ impl Store {
     fn add_children_usage(&self, sessions: &mut [Session]) -> Result<()> {
         let mut stmt = self.db.prepare(
             "select harness, parent, usage, tokens_in, tokens_out, tokens_cached, cost_usd,
-                    updated_ms, model
+                    updated_ms, model, lines_added, lines_removed
              from sessions where parent is not null",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -278,6 +293,8 @@ impl Store {
             child.cost_usd = row.get(6)?;
             child.updated_ms = row.get(7)?;
             child.model = row.get(8)?;
+            child.lines_added = row.get(9)?;
+            child.lines_removed = row.get(10)?;
             Ok((format!("{}:{}", harness.slug(), row.get::<_, String>(1)?), child))
         })?;
         let mut by_key: HashMap<String, Vec<Session>> = HashMap::new();
@@ -291,6 +308,8 @@ impl Store {
                 session.usage = session.token_use();
             }
             for child in children {
+                session.lines_added += child.lines_added;
+                session.lines_removed += child.lines_removed;
                 session.usage.extend(child.token_use());
             }
         }
@@ -541,8 +560,7 @@ impl Store {
         let stale_keys: HashSet<String> = {
             let mut stmt = self.db.prepare(
                 "select key from sessions
-                 where parent is null
-                   and (messages_for_ms is null or messages_for_ms != updated_ms)",
+                 where messages_for_ms is null or messages_for_ms != updated_ms",
             )?;
             let keys = stmt.query_map([], |row| row.get::<_, String>(0))?;
             keys.collect::<rusqlite::Result<_>>()?
@@ -550,7 +568,7 @@ impl Store {
         let stale: Vec<Session> = if stale_keys.is_empty() {
             Vec::new()
         } else {
-            self.sessions(false)?
+            self.sessions(true)?
                 .into_iter()
                 .filter(|s| stale_keys.contains(&s.key()))
                 .collect()
@@ -562,18 +580,24 @@ impl Store {
             let mut clear = tx.prepare("delete from messages where key = ?1")?;
             let mut add =
                 tx.prepare("insert into messages (text, key, block, role) values (?1, ?2, ?3, ?4)")?;
-            let mut done =
-                tx.prepare("update sessions set messages_for_ms = updated_ms where key = ?1")?;
+            let mut done = tx.prepare(
+                "update sessions set messages_for_ms = updated_ms, lines_added = ?2, lines_removed = ?3
+                 where key = ?1",
+            )?;
             for (i, outcome) in read {
                 let session = &stale[i];
                 let key = session.key();
                 match outcome {
-                    Ok(texts) => {
+                    Ok((texts, lines)) => {
                         clear.execute([&key])?;
-                        for (block, role, text) in texts {
-                            add.execute(params![text, key, block as i64, role])?;
+                        // A sub-agent's messages stay out of search; its
+                        // lines count towards the session that started it.
+                        if session.parent.is_none() {
+                            for (block, role, text) in texts {
+                                add.execute(params![text, key, block as i64, role])?;
+                            }
                         }
-                        done.execute([&key])?;
+                        done.execute(params![key, lines.added, lines.removed])?;
                         report.messages_indexed += 1;
                     }
                     Err(err) => report
@@ -745,7 +769,10 @@ type MessageText = (usize, &'static str, String);
 
 /// Read the prompts and replies of each session, across all cores. Returns
 /// the session's position in `sessions` with its texts.
-fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Vec<MessageText>>)> {
+/// A session's messages and the lines its edits changed.
+type Read = (Vec<MessageText>, transcript::Lines);
+
+fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Read>)> {
     const LIMIT: usize = 20_000;
     if sessions.is_empty() {
         return Vec::new();
@@ -762,7 +789,11 @@ fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Vec<MessageText
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(session) = sessions.get(i) else { break };
                 let texts = transcript::entries(session).map(|entries| {
-                    transcript::blocks(entries)
+                    let lines = entries
+                        .iter()
+                        .filter_map(|entry| entry.lines)
+                        .fold(transcript::Lines::default(), transcript::Lines::and);
+                    let texts = transcript::blocks(entries)
                         .into_iter()
                         .enumerate()
                         .filter_map(|(block, content)| match content {
@@ -774,7 +805,8 @@ fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Vec<MessageText
                             let capped: String = text.chars().take(LIMIT).collect();
                             (block, role, capped)
                         })
-                        .collect()
+                        .collect();
+                    (texts, lines)
                 });
                 out.lock().unwrap().push((i, texts));
             });
