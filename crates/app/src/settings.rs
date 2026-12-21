@@ -7,6 +7,7 @@ use crate::home::{label, logo, nav_row};
 use crate::heading;
 use crate::theme::{self, mono, text, Theme, SHOW_FONT, UI_FONT};
 use crate::ui::{self, OneLine, Reachable};
+use crate::updates::{self, Check, Updates};
 use gpui::{
     div, prelude::*, px, size, svg, App, Bounds, Context, Div, FocusHandle, FontWeight,
     Global, PathPromptOptions, Stateful, Window, WindowBounds,
@@ -142,8 +143,9 @@ struct Fields {
 
 impl SettingsView {
     fn new(tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> SettingsView {
-        // The session window can change settings too (its auto-summarise
+        // The session window can change settings too (its auto-summarize
         // switch, the first-run answer), so follow them here as well.
+        cx.observe_global::<Updates>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Settings>(|this, cx| {
             this.config = cx.global::<Settings>().0.clone();
             cx.notify();
@@ -315,21 +317,21 @@ impl SettingsView {
         }
         page()
             .child(row(
-                "Summarise automatically",
+                "Summarize automatically",
                 "Write a summary for each session once it has gone quiet, without being asked.",
                 switch("auto", auto, t)
                     .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |c| c.auto_summarize = !auto))),
                 t,
             ))
             .child(row(
-                "Summarise after",
+                "Summarize after",
                 "How long a session must be idle to count as finished.",
                 wait,
                 t,
             ))
             .child(row(
-                "Summarise sessions in use",
-                "Also summarise a session a couple of minutes in, and again every ten \
+                "Summarize sessions in use",
+                "Also summarize a session a couple of minutes in, and again every ten \
                  minutes it moves on, so it is among the recent sessions while you work. \
                  Uses more requests.",
                 switch("live", live, t)
@@ -728,7 +730,39 @@ impl SettingsView {
         }))
     }
 
-    fn about(&self, t: &Theme) -> Div {
+    fn about(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let check = cx.global::<Updates>().0.clone();
+        let say = |text: String| {
+            div().text_size(px(text::SMALL)).text_color(t.ink3).min_w(px(0.)).child(text)
+        };
+        let mut updating = div().flex().items_center().gap(px(12.));
+        updating = match &check {
+            Check::Available(release) => {
+                let url = release.url.clone();
+                updating
+                    .child(
+                        ui::button("download-update", true, t)
+                            .h(px(30.))
+                            .px(px(14.))
+                            .child(format!("Download version {}", release.version))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .child(say("A newer version is out.".to_string()))
+            }
+            _ => updating
+                .child(
+                    button("check-updates", "Check for updates", t)
+                        .on_click(cx.listener(|_, _, _, cx| updates::check(cx))),
+                )
+                .children(match &check {
+                    Check::NotYet => None,
+                    Check::Checking => Some(say("Checking…".to_string())),
+                    Check::UpToDate => Some(say("This is the latest version.".to_string())),
+                    Check::Failed(why) => Some(say(format!("Could not check: {why}"))),
+                    Check::Available(_) => None,
+                }),
+        };
+        let automatic = self.config.check_for_updates;
         page()
             .child(
                 div()
@@ -757,6 +791,7 @@ impl SettingsView {
                             ),
                     ),
             )
+            .child(updating)
             .child(
                 div()
                     .text_color(t.ink2)
@@ -765,6 +800,17 @@ impl SettingsView {
                         "Every coding-agent session on this computer in one place, each with a \
                          summary of what happened and what was left open.",
                     ),
+            )
+            .child(
+                div().pt(px(18.)).border_t_1().border_color(t.line).child(row(
+                    "Check for updates automatically",
+                    "Once a day, ask GitHub whether a newer version is out, and say so in the \
+                     sidebar. Nothing about your sessions is sent.",
+                    switch("auto-update", automatic, t).on_click(
+                        cx.listener(move |this, _, _, cx| this.change(cx, |c| c.check_for_updates = !automatic)),
+                    ),
+                    t,
+                )),
             )
     }
 }
@@ -802,7 +848,7 @@ impl Render for SettingsView {
             Tab::General => self.general(&t, cx),
             Tab::Sources => self.sources(&t, cx),
             Tab::Summaries => self.summaries(&t, cx),
-            Tab::About => self.about(&t),
+            Tab::About => self.about(&t, cx),
         };
         let bar = chrome::bar("Settings", false, None, window, cx, &t);
         let root = div()

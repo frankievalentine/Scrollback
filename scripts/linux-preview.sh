@@ -17,7 +17,7 @@
 #
 # The picture is left at target/linux-preview.png. So there is something to
 # show, your Claude Code sessions (~/.claude/projects) are handed to the
-# container read-only; nothing is summarised and nothing leaves the machine.
+# container read-only; nothing is summarized and nothing leaves the machine.
 set -eu
 cd "$(dirname "$0")/.."
 

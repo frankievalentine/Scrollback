@@ -170,6 +170,7 @@ impl Home {
     ) -> Home {
         let config = cx.global::<Settings>().0.clone();
         cx.observe_global::<Settings>(|this, cx| this.settings_changed(cx)).detach();
+        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()).detach();
         // Development aids: `SCROLLBACK_FIRST_RUN=1` shows the first-run
         // screen again and `=0` skips it without saving anything, and
         // `SCROLLBACK_NO_CLAUDE=1` behaves as if the `claude` command were
@@ -896,7 +897,7 @@ impl Home {
         }
 
         div()
-            // Wide enough for "Summarise automatically" and its "off" to sit
+            // Wide enough for "Summarize automatically" and its "off" to sit
             // on one line without cutting the name short.
             .w(px(228.))
             .flex_shrink_0()
@@ -945,11 +946,20 @@ impl Home {
             )
             .child(
                 nav_row(t, false)
-                    .id("auto-summarise")
+                    .id("auto-summarize")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_summarize(cx)))
-                    .child(div().flex_1().child("Summarise automatically"))
+                    .child(div().flex_1().child("Summarize automatically"))
                     .child(trailing(if self.config.auto_summarize { "on" } else { "off" }, t)),
-            ))
+            )
+            // Once a newer version is out, a way to it, until it is installed.
+            .children(crate::updates::available(cx).map(|release| {
+                let url = release.url.clone();
+                nav_row(t, false)
+                    .id("update-available")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child(div().flex_1().text_color(t.accent).child("Update available"))
+                    .child(trailing(&release.version, t))
+            })))
             .child(
                 div()
                     .px(px(10.))

@@ -51,7 +51,7 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-/// Refresh the index and summarise a couple of sessions that are due one:
+/// Refresh the index and summarize a couple of sessions that are due one:
 /// those gone quiet, and those in use that have moved on. Returns the
 /// sessions that failed, with why.
 fn pass(config: &scrollback_core::Config, skip: &HashSet<String>) -> Vec<(String, String)> {

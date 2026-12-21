@@ -14,6 +14,7 @@ mod settings;
 mod theme;
 mod tray;
 mod ui;
+mod updates;
 
 use gpui::{
     prelude::*, px, size, App, AssetSource, Bounds, Global, SharedString,
@@ -162,6 +163,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         theme::choose_fonts(cx);
         settings::install(cx);
+        updates::install(cx);
         app_menu::install(cx);
         cx.set_global(MainWindow(None));
 

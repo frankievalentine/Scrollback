@@ -24,7 +24,7 @@ struct Tray {
     /// Kept because the icon leaves the menu bar when this is dropped.
     _icon: TrayIcon,
     open: MenuId,
-    summarise: CheckMenuItem,
+    summarize: CheckMenuItem,
     settings: MenuId,
     quit: MenuId,
 }
@@ -56,15 +56,15 @@ pub fn install(cx: &mut App) {
 /// Show or remove the icon, and tick its menu, to match the settings.
 fn sync(cx: &mut App) {
     let config = &cx.global::<Settings>().0;
-    let summarising = config.auto_summarize;
+    let summarizing = config.auto_summarize;
     // Development runs that must not touch the menu bar can say so.
     let wanted = config.menu_bar_menu && std::env::var_os("SCROLLBACK_NO_TRAY").is_none();
     if wanted != showing(cx) {
-        let tray = if wanted { build(summarising) } else { None };
+        let tray = if wanted { build(summarizing) } else { None };
         cx.set_global(Showing(tray));
     }
     if let Some(tray) = &cx.global::<Showing>().0 {
-        tray.summarise.set_checked(summarising);
+        tray.summarize.set_checked(summarizing);
     }
 }
 
@@ -83,17 +83,17 @@ fn pixels() -> Vec<u8> {
     pixels
 }
 
-fn build(summarising: bool) -> Option<Tray> {
+fn build(summarizing: bool) -> Option<Tray> {
     let icon = Icon::from_rgba(pixels(), SIDE, SIDE).ok()?;
     let open = MenuItem::new("Open Scrollback", true, None);
-    let summarise = CheckMenuItem::new("Summarise Automatically", true, summarising, None);
+    let summarize = CheckMenuItem::new("Summarize Automatically", true, summarizing, None);
     let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit Scrollback", true, None);
     let menu = Menu::new();
     menu.append_items(&[
         &open,
         &PredefinedMenuItem::separator(),
-        &summarise,
+        &summarize,
         &settings,
         &PredefinedMenuItem::separator(),
         &quit,
@@ -113,7 +113,7 @@ fn build(summarising: bool) -> Option<Tray> {
         Ok(icon) => Some(Tray {
             _icon: icon,
             open: open.id().clone(),
-            summarise,
+            summarize,
             settings: settings.id().clone(),
             quit: quit.id().clone(),
         }),
@@ -128,7 +128,7 @@ fn act(chosen: MenuId, cx: &mut App) {
     let Some(tray) = &cx.global::<Showing>().0 else { return };
     if chosen == tray.open {
         open_main(cx, None);
-    } else if chosen == *tray.summarise.id() {
+    } else if chosen == *tray.summarize.id() {
         // Saving the change ticks the menu and tells the windows.
         let mut config = cx.global::<Settings>().0.clone();
         config.auto_summarize = !config.auto_summarize;
