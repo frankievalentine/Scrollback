@@ -97,21 +97,27 @@ impl TextField {
                     self.text.push_str(pasted.lines().next().unwrap_or("").trim());
                 }
             }
+            // Typed text arrives through `take_text`.
             _ => {
-                if mods.secondary(cx) || mods.control || mods.function {
-                    return;
+                if ui::types_text(keystroke) {
+                    ui::typing_in_field();
                 }
-                let Some(typed) = keystroke.key_char.as_deref() else { return };
-                if typed.is_empty() || typed.chars().any(char::is_control) {
-                    return;
-                }
-                self.text.push_str(typed);
+                return;
             }
         }
         cx.stop_propagation();
         cx.notify();
     }
 }
+
+impl ui::TakesText for TextField {
+    fn take_text(&mut self, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.text.push_str(text);
+        cx.notify();
+    }
+}
+
+crate::takes_typing!(TextField);
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -146,6 +152,16 @@ impl Render for TextField {
             .track_focus(&self.focus)
             .tab_index(0)
             .on_key_down(cx.listener(Self::on_key))
+            // The click is the field's: the window around it would otherwise
+            // take the keyboard back on the same press.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|field, _, window, cx| {
+                    window.focus(&field.focus, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .relative()
             .h(px(32.))
             .w_full()
             .min_w(px(0.))
@@ -158,6 +174,7 @@ impl Render for TextField {
             .bg(t.raise)
             .cursor_text()
             .hover(move |style| style.border_color(accent.opacity(0.6)))
+            .child(ui::text_input(&self.focus, cx.entity()))
             .child(field)
     }
 }

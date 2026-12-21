@@ -974,7 +974,7 @@ fn headline(u: &Usage, narrow: bool, t: &Theme) -> Div {
     let b = u.before.as_ref();
     figures(
         vec![
-            ("Active time", if narrow && f.active_ms >= 10 * 3_600_000 { format!("{} h", f.active_ms / 3_600_000) } else { hours_label(f.active_ms) }, than(f.active_ms as f64, b.map(|b| b.active_ms as f64))),
+            ("Active time", if narrow && f.active_ms >= 10 * 3_600_000 { format!("{}h", f.active_ms / 3_600_000) } else { hours_label(f.active_ms) }, than(f.active_ms as f64, b.map(|b| b.active_ms as f64))),
             ("Sessions", f.sessions.to_string(), than(f.sessions as f64, b.map(|b| b.sessions as f64))),
             ("Est. cost", value_label(f.cost_usd, Measure::Cost), than(f.cost_usd, b.map(|b| b.cost_usd))),
             (
@@ -1065,8 +1065,8 @@ fn value_label(value: f64, measure: Measure) -> String {
             let minutes = (value / 60_000.0).floor() as i64;
             match minutes {
                 0..=59 => format!("{minutes} min"),
-                60..=5999 if minutes % 60 != 0 => format!("{} h {} min", minutes / 60, minutes % 60),
-                _ => format!("{} h", (minutes as f64 / 60.0).round()),
+                60..=5999 if minutes % 60 != 0 => format!("{}h {} min", minutes / 60, minutes % 60),
+                _ => format!("{}h", (minutes as f64 / 60.0).round()),
             }
         }
         Measure::Cost if value > 0.0 && value < 10.0 => format!("${value:.2}"),
@@ -1142,8 +1142,8 @@ pub(crate) fn hours_label(ms: i64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m} min"),
     }
 }
 
@@ -1163,8 +1163,8 @@ mod tests {
     #[test]
     fn values_read_as_people_say_them() {
         assert_eq!(value_label(40.0 * 60_000.0, Measure::Time), "40 min");
-        assert_eq!(value_label(130.0 * 60_000.0 + 59_000.0, Measure::Time), "2 h 10 min");
-        assert_eq!(value_label(120.0 * 60_000.0, Measure::Time), "2 h");
+        assert_eq!(value_label(130.0 * 60_000.0 + 59_000.0, Measure::Time), "2h 10 min");
+        assert_eq!(value_label(120.0 * 60_000.0, Measure::Time), "2h");
         assert_eq!(value_label(0.524, Measure::Cost), "$0.52");
         assert_eq!(value_label(1694.4, Measure::Cost), "$1,694");
         assert_eq!(value_label(0.0, Measure::Cost), "$0");
