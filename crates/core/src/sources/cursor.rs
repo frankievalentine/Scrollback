@@ -345,10 +345,10 @@ fn scan_at(path: &Path, folders: &HashMap<String, String>) -> Result<Vec<Session
                 session.tokens_in += tokens.input_tokens.max(0.0) as u64;
                 session.tokens_out += tokens.output_tokens.max(0.0) as u64;
             }
-            if session.cwd.is_empty() {
-                if let Some(folder) = bubble.workspace_uris.iter().find_map(|uri| folder_path(uri)) {
-                    session.cwd = folder;
-                }
+            if session.cwd.is_empty()
+                && let Some(folder) = bubble.workspace_uris.iter().find_map(|uri| folder_path(uri))
+            {
+                session.cwd = folder;
             }
             if bookkeeping_dir.is_none() {
                 bookkeeping_dir = bubble.workspace_project_dir.clone().filter(|d| !d.is_empty());

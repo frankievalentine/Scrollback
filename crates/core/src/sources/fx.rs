@@ -60,16 +60,16 @@ fn read(path: &Path) -> Result<Found> {
     let current = path.file_name().is_some_and(|name| name == "log.jsonl");
     if !current {
         // The older form keeps the session's details beside its events.
-        if let Ok(text) = std::fs::read_to_string(path.with_file_name("session.json")) {
-            if let Ok(meta) = serde_json::from_str::<Value>(&text) {
-                found.cwd = meta["workspace_root"].as_str().map(str::to_string);
-                found.title = meta["title"].as_str().map(str::to_string);
-                found.model = meta["model"].as_str().map(str::to_string);
-                found.started_ms = meta["created_at_ms"].as_i64();
-                found.updated_ms = meta["updated_at_ms"].as_i64();
-                if meta["subagent_child"].as_bool() == Some(true) {
-                    found.parent = Some(meta["parent_id"].as_str().unwrap_or("fx").to_string());
-                }
+        if let Ok(text) = std::fs::read_to_string(path.with_file_name("session.json"))
+            && let Ok(meta) = serde_json::from_str::<Value>(&text)
+        {
+            found.cwd = meta["workspace_root"].as_str().map(str::to_string);
+            found.title = meta["title"].as_str().map(str::to_string);
+            found.model = meta["model"].as_str().map(str::to_string);
+            found.started_ms = meta["created_at_ms"].as_i64();
+            found.updated_ms = meta["updated_at_ms"].as_i64();
+            if meta["subagent_child"].as_bool() == Some(true) {
+                found.parent = Some(meta["parent_id"].as_str().unwrap_or("fx").to_string());
             }
         }
     }

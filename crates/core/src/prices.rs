@@ -149,10 +149,10 @@ pub fn normal(model: &str) -> String {
     let model = model.split(['@', '[']).next().unwrap_or(model);
     let mut name = model.replace(['.', '_', ':'], "-");
     // `claude-haiku-4-5-20251001`
-    if let Some((head, tail)) = name.rsplit_once('-') {
-        if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) {
-            name = head.to_string();
-        }
+    if let Some((head, tail)) = name.rsplit_once('-')
+        && tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit())
+    {
+        name = head.to_string();
     }
     name
 }

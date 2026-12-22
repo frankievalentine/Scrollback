@@ -228,10 +228,10 @@ impl Found {
                 Event::Note(_) => {}
             }
         }
-        if let Some(updated) = self.updated_ms {
-            if updated > session.updated_ms {
-                session.updated_ms = updated;
-            }
+        if let Some(updated) = self.updated_ms
+            && updated > session.updated_ms
+        {
+            session.updated_ms = updated;
         }
         session.cwd = self.cwd.clone().unwrap_or_default();
         session.model = self.model.clone();

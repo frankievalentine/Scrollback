@@ -167,8 +167,13 @@ mod tests {
     fn the_login_item_is_written_and_removed() {
         let home = std::env::temp_dir().join(format!("scrollback-login-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var("HOME", &home);
-        std::env::remove_var("XDG_CONFIG_HOME");
+        // SAFETY: changing the environment is unsound while another thread
+        // reads it. No other test in this crate reads or changes the
+        // environment, and nothing here starts a thread.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
         let program = std::path::Path::new("/Applications/Scrollback.app/Contents/MacOS/scrollback");
         assert!(!enabled());
         platform::set(true, program).unwrap();

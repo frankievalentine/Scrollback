@@ -336,18 +336,18 @@ impl Usage {
             for (name, mut f, priced) in by_model {
                 f.active_ms = if name == main { figures.active_ms } else { 0 };
                 add_to(&mut models, &name, None, &f, true);
-                if priced {
-                    if let Some(part) = models.iter_mut().find(|p| p.name == name) {
-                        part.unpriced = false;
-                    }
+                if priced
+                    && let Some(part) = models.iter_mut().find(|p| p.name == name)
+                {
+                    part.unpriced = false;
                 }
             }
             for parts in [&mut projects, &mut tools] {
                 for name in [project, session.origin.name()] {
-                    if !unpriced || figures.cost_usd > 0.0 {
-                        if let Some(part) = parts.iter_mut().find(|p| p.name == name) {
-                            part.unpriced = false;
-                        }
+                    if (!unpriced || figures.cost_usd > 0.0)
+                        && let Some(part) = parts.iter_mut().find(|p| p.name == name)
+                    {
+                        part.unpriced = false;
                     }
                 }
             }

@@ -40,10 +40,10 @@ pub fn thread_names() -> HashMap<String, String> {
         return names;
     };
     for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if let Ok(entry) = serde_json::from_str::<Entry>(&line) {
-            if let Some(name) = entry.thread_name.filter(|n| !n.trim().is_empty()) {
-                names.insert(entry.id, name);
-            }
+        if let Ok(entry) = serde_json::from_str::<Entry>(&line)
+            && let Some(name) = entry.thread_name.filter(|n| !n.trim().is_empty())
+        {
+            names.insert(entry.id, name);
         }
     }
     names
@@ -180,12 +180,12 @@ pub fn parse(path: &Path, names: &HashMap<String, String>) -> Result<Option<Sess
                     let read = totals.cached_input_tokens.saturating_sub(counted.cached_input_tokens).min(input);
                     let output = totals.output_tokens.saturating_sub(counted.output_tokens);
                     counted = totals;
-                    if let (Some(at), Some(model)) = (at, session.model.clone()) {
-                        if input + output > 0 {
-                            let prompt = info.last_token_usage.map_or(input, |last| last.input_tokens);
-                            let tokens = Tokens { input: input - read, read, output, ..Default::default() };
-                            session.add_tokens(at, &model, prompt, tokens, None);
-                        }
+                    if let (Some(at), Some(model)) = (at, session.model.clone())
+                        && input + output > 0
+                    {
+                        let prompt = info.last_token_usage.map_or(input, |last| last.input_tokens);
+                        let tokens = Tokens { input: input - read, read, output, ..Default::default() };
+                        session.add_tokens(at, &model, prompt, tokens, None);
                     }
                 }
             }
