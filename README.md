@@ -104,12 +104,16 @@ Download the latest release from the
 | Windows | `scrollback-<version>-windows-x64-setup.exe` | Run the installer; no administrator rights needed |
 
 **First launch on macOS.** Scrollback is not yet signed with an Apple Developer
-ID, so macOS asks before opening it the first time. Open it once from
-Applications by Control-clicking it and choosing Open, or run:
+ID, so macOS blocks it the first time. Once it is in Applications, clear that
+in Terminal, then open it as usual:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Scrollback.app
 ```
+
+Without Terminal: try to open it, then go to System Settings → Privacy &
+Security, scroll down to Scrollback and choose Open Anyway. (On macOS 14 and
+earlier, Control-clicking it and choosing Open works too.)
 
 **First launch on Windows.** SmartScreen may warn about an unrecognized app;
 choose More info, then Run anyway.

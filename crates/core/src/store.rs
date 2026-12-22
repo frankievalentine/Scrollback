@@ -189,7 +189,12 @@ impl Store {
         // Sessions from a source Scrollback no longer reads would otherwise
         // be taken for another source's, so they are dropped.
         let known: Vec<String> = Harness::ALL.iter().map(|h| format!("'{}'", h.slug())).collect();
-        db.execute(&format!("delete from sessions where harness not in ({})", known.join(", ")), [])?;
+        // Only when there are some: a write would wait for any other under way,
+        // and a window may be waiting for this.
+        let strangers = format!("from sessions where harness not in ({})", known.join(", "));
+        if db.prepare(&format!("select 1 {strangers}"))?.exists([])? {
+            db.execute(&format!("delete {strangers}"), [])?;
+        }
         let version: i64 = db.query_row("pragma user_version", [], |row| row.get(0))?;
         if version != PARSER_VERSION {
             db.execute("delete from files", [])?;
@@ -358,6 +363,16 @@ impl Store {
 
     /// Bring the index up to date with every harness on this machine.
     pub fn refresh(&mut self) -> Result<Report> {
+        let mut report = self.refresh_sessions()?;
+        self.refresh_messages(&mut report)?;
+        Ok(report)
+    }
+
+    /// The first half of a refresh: which sessions there are, and what is
+    /// known about each. Enough to list them. Searching what was said in new
+    /// ones, and the lines they changed, wait for `refresh_messages`.
+    pub fn refresh_sessions(&mut self) -> Result<Report> {
+        let _turn = refreshing();
         let started = Instant::now();
         let mut report = Report::default();
 
@@ -549,14 +564,19 @@ impl Store {
         }
         tx.commit()?;
 
-        self.index_messages(&mut report)?;
         report.elapsed = started.elapsed();
         Ok(report)
     }
 
-    /// Bring the message index up to date: re-read the text of every session
-    /// that has changed since its messages were last indexed.
-    fn index_messages(&mut self, report: &mut Report) -> Result<()> {
+    /// The second half of a refresh: re-read the text of every session that
+    /// has changed since its messages were last indexed. Adds what it did to
+    /// `report`.
+    pub fn refresh_messages(&mut self, report: &mut Report) -> Result<()> {
+        // Saved a batch at a time, so other writes are not kept waiting while
+        // a long history is read, and stopping part-way loses little.
+        const BATCH: usize = 100;
+        let _turn = refreshing();
+        let started = Instant::now();
         let stale_keys: HashSet<String> = {
             let mut stmt = self.db.prepare(
                 "select key from sessions
@@ -574,10 +594,43 @@ impl Store {
                 .collect()
         };
 
-        let read = read_all_messages(&stale);
+        // Where these sessions' old messages are. The table has no index on
+        // the key, so finding them means reading all of it: once here, and
+        // never once per session, which took 17 s for 2,000 new ones.
+        let mut old: HashMap<String, Vec<i64>> = HashMap::new();
+        if !stale.is_empty() {
+            let mut stmt = self.db.prepare("select rowid, key from messages")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(1)?;
+                if stale_keys.contains(&key) {
+                    old.entry(key).or_default().push(row.get(0)?);
+                }
+            }
+        }
+        for batch in stale.chunks(BATCH) {
+            self.index_messages(batch, &old, report)?;
+        }
+        // Messages of sessions that no longer exist.
+        self.db.execute(
+            "delete from messages where key not in (select key from sessions)",
+            [],
+        )?;
+        report.elapsed += started.elapsed();
+        Ok(())
+    }
+
+    /// Read these sessions' messages and save them, replacing what was there.
+    fn index_messages(
+        &mut self,
+        sessions: &[Session],
+        old: &HashMap<String, Vec<i64>>,
+        report: &mut Report,
+    ) -> Result<()> {
+        let read = read_all_messages(sessions);
         let tx = self.db.transaction()?;
         {
-            let mut clear = tx.prepare("delete from messages where key = ?1")?;
+            let mut clear = tx.prepare("delete from messages where rowid = ?1")?;
             let mut add =
                 tx.prepare("insert into messages (text, key, block, role) values (?1, ?2, ?3, ?4)")?;
             let mut done = tx.prepare(
@@ -585,11 +638,13 @@ impl Store {
                  where key = ?1",
             )?;
             for (i, outcome) in read {
-                let session = &stale[i];
+                let session = &sessions[i];
                 let key = session.key();
                 match outcome {
                     Ok((texts, lines)) => {
-                        clear.execute([&key])?;
+                        for rowid in old.get(&key).into_iter().flatten() {
+                            clear.execute([rowid])?;
+                        }
                         // A sub-agent's messages stay out of search; its
                         // lines count towards the session that started it.
                         if session.parent.is_none() {
@@ -605,11 +660,6 @@ impl Store {
                         .push(format!("{}: {err:#}", session.display_title())),
                 }
             }
-            // Messages of sessions that no longer exist.
-            tx.execute(
-                "delete from messages where key not in (select key from sessions)",
-                [],
-            )?;
         }
         tx.commit()?;
         Ok(())
@@ -815,6 +865,12 @@ fn read_all_messages(sessions: &[Session]) -> Vec<(usize, Result<Read>)> {
     out.into_inner().unwrap()
 }
 
+/// One refresh at a time: a second one waits, and then finds little to do.
+fn refreshing() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 type Parsed = (PathBuf, Stamp, Result<Option<Session>>);
 
 fn parse_all(todo: &[(Harness, PathBuf, Stamp)], names: &HashMap<String, String>) -> Vec<Parsed> {
@@ -887,4 +943,54 @@ fn row_params(s: &Session) -> Vec<Box<dyn rusqlite::ToSql>> {
         Box::new(serde_json::to_string(&s.active_days).unwrap_or_default()),
         Box::new(serde_json::to_string(&s.usage).unwrap_or_default()),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, path: &Path) -> Session {
+        let mut session = Session::new(Harness::ClaudeCode, id, path.to_string_lossy());
+        session.touch(1_000);
+        session
+    }
+
+    fn say(path: &Path, text: &str) {
+        let line = format!(
+            r#"{{"type":"user","timestamp":"2026-06-01T10:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+        );
+        std::fs::write(path, line).unwrap();
+    }
+
+    /// Reading a session again replaces what was searchable in it, and
+    /// leaves the other sessions' messages alone.
+    #[test]
+    fn a_changed_session_replaces_only_its_own_messages() {
+        let dir = std::env::temp_dir().join(format!("scrollback-messages-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open_at(&dir.join("index.db")).unwrap();
+        let (one, two) = (dir.join("one.jsonl"), dir.join("two.jsonl"));
+        say(&one, "apricot");
+        say(&two, "blueberry");
+        for (id, path) in [("one", &one), ("two", &two)] {
+            let row = row_params(&session(id, path));
+            store.db.execute(UPSERT, rusqlite::params_from_iter(row)).unwrap();
+        }
+        let mut report = Report::default();
+        store.refresh_messages(&mut report).unwrap();
+        assert_eq!(report.messages_indexed, 2);
+
+        say(&one, "cranberry");
+        let mut changed = session("one", &one);
+        changed.touch(2_000);
+        store.db.execute(UPSERT, rusqlite::params_from_iter(row_params(&changed))).unwrap();
+        let mut report = Report::default();
+        store.refresh_messages(&mut report).unwrap();
+        assert_eq!(report.messages_indexed, 1);
+
+        let found = |word: &str| store.search_messages(word, 10).unwrap().len();
+        assert_eq!((found("apricot"), found("cranberry"), found("blueberry")), (0, 1, 1));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

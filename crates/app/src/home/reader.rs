@@ -377,6 +377,7 @@ impl Home {
             return;
         };
         let session = self.sessions[index].clone();
+        let key = session.key();
         let focus = self.selected_message().map(|hit| hit.block);
         self.reading = Some(Reading::new(index, focus));
         cx.notify();
@@ -386,8 +387,13 @@ impl Home {
                 .background_executor()
                 .spawn(async move { read_blocks(&session) });
             let result = work.await;
-            this.update(cx, |this, cx| this.transcript_arrived(index, result, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                // The list may have changed, and moved it, meanwhile.
+                if let Some(&index) = this.by_key.get(&key) {
+                    this.transcript_arrived(index, result, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
