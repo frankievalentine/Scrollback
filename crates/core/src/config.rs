@@ -68,8 +68,8 @@ pub struct Config {
     /// has its own name so that it starts off for them too.
     #[serde(default)]
     pub menu_bar_menu: bool,
-    /// Ask GitHub once a day whether a newer version is out, so the sidebar
-    /// can say so. Nothing about the sessions is sent.
+    /// Ask GitHub once a day whether a newer version is out, and download it
+    /// to install when asked. Nothing about the sessions is sent.
     #[serde(default = "yes")]
     pub check_for_updates: bool,
 }
