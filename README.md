@@ -44,9 +44,9 @@ scrolling through transcripts.
   keeps Scrollback writing summaries after its window is closed.
 - **Read-only and local.** Scrollback never writes to your tools' files, and
   its index stays on your computer.
-- **Update notice.** Once a day Scrollback asks GitHub whether a newer
-  version is out, and says so in the sidebar. The request carries only the
-  version number. Check by hand, or switch it off, in Settings, About.
+- **Updates itself.** Once a day Scrollback asks GitHub whether a newer
+  version is out and downloads it, then offers **Restart to update**. The
+  request carries only the version number. [How updates work](#updates).
 
 ## Screenshots
 
@@ -117,6 +117,24 @@ earlier, Control-clicking it and choosing Open works too.)
 
 **First launch on Windows.** SmartScreen may warn about an unrecognized app;
 choose More info, then Run anyway.
+
+### Updates
+
+Scrollback asks GitHub for the latest version shortly after it starts and
+once a day after that. It downloads a newer one, checks it against the
+checksums published with the release, and shows **Restart to update** in the
+sidebar and in Settings, About. Nothing is installed until you choose that.
+
+| Installed from | How it updates |
+| --- | --- |
+| The macOS zip | Replaces the app where it is and opens it again |
+| The Windows installer | Runs the new installer quietly and opens it again |
+| The Linux tarball, with `install.sh` | Installs over the same place and opens it again |
+| The `.deb` or the Windows zip | Says a new version is out and links to it |
+
+**Check for Updates…** in the menu asks straight away, and Settings, About
+can switch the daily check off. Versions up to 0.2.2 only say that an update
+is out; install the next one by hand.
 
 ## Summaries
 

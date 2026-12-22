@@ -1022,15 +1022,9 @@ impl Home {
                     .child(div().flex_1().child("Summarize automatically"))
                     .child(trailing(if self.config.auto_summarize { "on" } else { "off" }, t)),
             )
-            // Once a newer version is out, a way to it, until it is installed.
-            .children(crate::updates::available(cx).map(|release| {
-                let url = release.url.clone();
-                nav_row(t, false)
-                    .id("update-available")
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(div().flex_1().text_color(t.accent).child("Update available"))
-                    .child(trailing(&release.version, t))
-            })))
+            // Once a newer version can be installed, or has to be fetched by
+            // hand, a way to do it. The download before that needs nothing.
+            .children(self.update_row(t, cx)))
             .child(
                 div()
                     .px(px(10.))
@@ -1042,6 +1036,24 @@ impl Home {
                     .children(self.notice.clone())
                     .children(self.summary_status()),
             )
+    }
+
+    fn update_row(&self, t: &Theme, cx: &App) -> Option<impl IntoElement> {
+        use crate::updates::{self, Update};
+        let update = &cx.global::<updates::Updates>().0;
+        let name = match update {
+            Update::Ready(..) => "Restart to update",
+            Update::Installing(_) => "Updating…",
+            Update::ByHand(..) => "Update available",
+            _ => return None,
+        };
+        Some(
+            nav_row(t, false)
+                .id("update")
+                .on_click(|_, _, cx| updates::act(cx))
+                .child(div().flex_1().text_color(t.accent).child(name))
+                .child(trailing(&update.release()?.version, t)),
+        )
     }
 
     /// A line about summary work in progress, when there is something to say.

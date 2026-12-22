@@ -7,7 +7,7 @@ use crate::home::{label, logo, nav_row};
 use crate::heading;
 use crate::theme::{self, mono, text, Theme, SHOW_FONT, UI_FONT};
 use crate::ui::{self, OneLine, Reachable};
-use crate::updates::{self, Check, Updates};
+use crate::updates::{self, Update, Updates};
 use gpui::{
     div, prelude::*, px, size, svg, App, Bounds, Context, Div, FocusHandle, FontWeight,
     Global, PathPromptOptions, Stateful, Window, WindowBounds,
@@ -731,35 +731,41 @@ impl SettingsView {
     }
 
     fn about(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let check = cx.global::<Updates>().0.clone();
+        let update = cx.global::<Updates>().0.clone();
         let say = |text: String| {
             div().text_size(px(text::SMALL)).text_color(t.ink3).min_w(px(0.)).child(text)
         };
-        let mut updating = div().flex().items_center().gap(px(12.));
-        updating = match &check {
-            Check::Available(release) => {
-                let url = release.url.clone();
-                updating
-                    .child(
-                        ui::button("download-update", true, t)
-                            .h(px(30.))
-                            .px(px(14.))
-                            .child(format!("Download version {}", release.version))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                    .child(say("A newer version is out.".to_string()))
+        let updating = div().flex().items_center().gap(px(12.));
+        let act = |name: String| {
+            ui::button("update", true, t)
+                .h(px(30.))
+                .px(px(14.))
+                .child(name)
+                .on_click(|_, _, cx| updates::act(cx))
+        };
+        let updating = match &update {
+            Update::Ready(release, _) => updating
+                .child(act("Restart to update".to_string()))
+                .child(say(format!("Version {} is ready to install.", release.version))),
+            Update::ByHand(release, why) => updating
+                .child(act(format!("Download version {}", release.version)))
+                .child(say(format!("This copy cannot update itself: {why}."))),
+            Update::Downloading(release) => {
+                updating.h(px(30.)).child(say(format!("Downloading version {}…", release.version)))
             }
-            _ => updating
+            Update::Installing(release) => {
+                updating.h(px(30.)).child(say(format!("Installing version {}…", release.version)))
+            }
+            Update::NotYet | Update::Checking | Update::UpToDate | Update::Failed(_) => updating
                 .child(
                     button("check-updates", "Check for updates", t)
                         .on_click(cx.listener(|_, _, _, cx| updates::check(cx))),
                 )
-                .children(match &check {
-                    Check::NotYet => None,
-                    Check::Checking => Some(say("Checking…".to_string())),
-                    Check::UpToDate => Some(say("This is the latest version.".to_string())),
-                    Check::Failed(why) => Some(say(format!("Could not check: {why}"))),
-                    Check::Available(_) => None,
+                .children(match &update {
+                    Update::Checking => Some(say("Checking…".to_string())),
+                    Update::UpToDate => Some(say("This is the latest version.".to_string())),
+                    Update::Failed(why) => Some(say(format!("Could not check: {why}"))),
+                    _ => None,
                 }),
         };
         let automatic = self.config.check_for_updates;
@@ -803,9 +809,9 @@ impl SettingsView {
             )
             .child(
                 div().pt(px(18.)).border_t_1().border_color(t.line).child(row(
-                    "Check for updates automatically",
-                    "Once a day, ask GitHub whether a newer version is out, and say so in the \
-                     sidebar. Nothing about your sessions is sent.",
+                    "Update automatically",
+                    "Once a day, ask GitHub whether a newer version is out, and download it to \
+                     install when you restart. Nothing about your sessions is sent.",
                     switch("auto-update", automatic, t).on_click(
                         cx.listener(move |this, _, _, cx| this.change(cx, |c| c.check_for_updates = !automatic)),
                     ),
