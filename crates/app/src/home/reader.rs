@@ -175,12 +175,12 @@ impl Reading {
             self.turned.clear();
             self.lay_out();
         }
-        if self.line_of_block(block).is_none() {
-            if let Some(turn) = self.turns.iter().position(|turn| turn.work.contains(&block)) {
-                self.open.insert(turn);
-                self.lay_out();
-                self.redo(Line::Work(turn));
-            }
+        if self.line_of_block(block).is_none()
+            && let Some(turn) = self.turns.iter().position(|turn| turn.work.contains(&block))
+        {
+            self.open.insert(turn);
+            self.lay_out();
+            self.redo(Line::Work(turn));
         }
         if let Some(line) = self.line_of_block(block) {
             self.aim.set(None);

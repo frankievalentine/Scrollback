@@ -725,10 +725,10 @@ fn snippet(text: &str, terms: &[String]) -> (String, Vec<Range<usize>>) {
     let first = find_all(0, chars.len()).first().map_or(0, |r| r.start);
     let mut start = first.saturating_sub(BEFORE);
     // Begin on a word boundary when there is one nearby.
-    if start > 0 {
-        if let Some(space) = chars[start..first].iter().position(|c| *c == ' ') {
-            start += space + 1;
-        }
+    if start > 0
+        && let Some(space) = chars[start..first].iter().position(|c| *c == ' ')
+    {
+        start += space + 1;
     }
     let end = (start + LENGTH).min(chars.len());
 

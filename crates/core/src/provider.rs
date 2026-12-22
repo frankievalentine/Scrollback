@@ -360,10 +360,10 @@ fn parse_object(text: &str) -> Result<Value> {
     }
     let start = text.find('{');
     let end = text.rfind('}');
-    if let (Some(start), Some(end)) = (start, end) {
-        if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(&text[start..=end]) {
-            return Ok(value);
-        }
+    if let (Some(start), Some(end)) = (start, end)
+        && let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(&text[start..=end])
+    {
+        return Ok(value);
     }
     bail!("the reply was not a JSON object: {}", crate::squash(text, 200))
 }

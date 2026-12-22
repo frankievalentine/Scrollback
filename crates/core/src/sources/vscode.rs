@@ -28,10 +28,10 @@ pub fn roots() -> Vec<PathBuf> {
     let base = super::location(Harness::CopilotChat);
     let mut roots = vec![base.clone()];
     // `…/Code/User` → `…/Code - Insiders/User`.
-    if let (Some(app), Some(user)) = (base.parent(), base.file_name()) {
-        if let (Some(support), Some(name)) = (app.parent(), app.file_name().and_then(|n| n.to_str())) {
-            roots.push(support.join(format!("{name} - Insiders")).join(user));
-        }
+    if let (Some(app), Some(user)) = (base.parent(), base.file_name())
+        && let (Some(support), Some(name)) = (app.parent(), app.file_name().and_then(|n| n.to_str()))
+    {
+        roots.push(support.join(format!("{name} - Insiders")).join(user));
     }
     roots.into_iter().filter(|root| root.is_dir()).collect()
 }
@@ -111,19 +111,19 @@ fn apply(state: &mut Value, change: &Value) {
             }
         }
         Some(3) => {
-            if let Some((last, parents)) = keys.split_last() {
-                if let Some(parent) = slot(state, parents, false) {
-                    match (parent, last) {
-                        (Value::Object(map), Value::String(key)) => {
-                            map.remove(key);
-                        }
-                        (Value::Array(list), Value::Number(n)) => {
-                            if let Some(i) = n.as_u64().map(|i| i as usize).filter(|i| *i < list.len()) {
-                                list.remove(i);
-                            }
-                        }
-                        _ => {}
+            if let Some((last, parents)) = keys.split_last()
+                && let Some(parent) = slot(state, parents, false)
+            {
+                match (parent, last) {
+                    (Value::Object(map), Value::String(key)) => {
+                        map.remove(key);
                     }
+                    (Value::Array(list), Value::Number(n)) => {
+                        if let Some(i) = n.as_u64().map(|i| i as usize).filter(|i| *i < list.len()) {
+                            list.remove(i);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

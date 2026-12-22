@@ -181,10 +181,10 @@ fn load(path: &Path) -> Result<Loaded> {
         if let Some(usage) = &entry.usage {
             count(usage, entry.model.as_ref());
         }
-        if let Some(message) = &entry.message {
-            if let Some(usage) = &message.usage {
-                count(usage, message.model.as_ref());
-            }
+        if let Some(message) = &entry.message
+            && let Some(usage) = &message.usage
+        {
+            count(usage, message.model.as_ref());
         }
 
         match entry.kind.as_deref() {
