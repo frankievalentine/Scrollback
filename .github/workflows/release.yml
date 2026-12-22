@@ -114,4 +114,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" packages/* \
-            --repo "$GITHUB_REPOSITORY" --draft --title "$TAG" --generate-notes
+            --repo "$GITHUB_REPOSITORY" --draft --title "Scrollback ${TAG#v}" --generate-notes
