@@ -24,8 +24,8 @@ use gpui::{AnimationExt as _,
 };
 use scrollback_core::search::{Hit, Searcher};
 use scrollback_core::{
-    summarize, Activity, Config, Digest, Harness, MessageHit, Origin, Outcome, Session, Store,
-    Summary,
+    summarize, Activity, Config, Digest, Harness, MessageHit, Origin, Outcome, Report, Session,
+    Store, Summary,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -44,29 +44,44 @@ const SUMMARIES_AT_ONCE: usize = 2;
 /// How long to hold off after the provider reports a usage limit.
 const LIMIT_PAUSE: Duration = Duration::from_secs(30 * 60);
 
-/// Refresh the index and read every session from it.
-pub fn load() -> (Vec<Session>, SharedString) {
-    let loaded = Store::open().and_then(|mut store| {
-        let report = store.refresh()?;
-        Ok((store.sessions(false)?, report))
-    });
-    match loaded {
-        Ok((mut sessions, report)) => {
-            // Sources switched off in the settings are left out entirely.
-            let hidden = Config::load().hidden_sources;
-            sessions.retain(|s| !hidden.iter().any(|slug| slug == s.origin.slug()));
-            let status = format!(
-                "{} sessions\nindexed in {:.0?}",
-                sessions.len(),
-                report.elapsed
-            );
-            (sessions, status.into())
-        }
-        Err(err) => (
-            Vec::new(),
-            format!("Could not read the index: {err:#}. Press {} to try again.", ui::shortcut("R")).into(),
-        ),
-    }
+/// The sessions as the index last had them, without looking for new ones.
+/// Quick however much history there is, so a window can open with them.
+pub fn saved() -> Vec<Session> {
+    Store::open().and_then(|store| listed(&store)).unwrap_or_default()
+}
+
+/// Every session in the index, but for the sources switched off in the
+/// settings, which are left out entirely.
+fn listed(store: &Store) -> anyhow::Result<Vec<Session>> {
+    let mut sessions = store.sessions(false)?;
+    let hidden = Config::load().hidden_sources;
+    sessions.retain(|s| !hidden.iter().any(|slug| slug == s.origin.slug()));
+    Ok(sessions)
+}
+
+/// What one half of a refresh found.
+struct Loaded {
+    sessions: Vec<Session>,
+    report: Report,
+}
+
+/// Look for new and changed sessions: enough to list them.
+fn load_sessions() -> anyhow::Result<Loaded> {
+    let mut store = Store::open()?;
+    let report = store.refresh_sessions()?;
+    Ok(Loaded { sessions: listed(&store)?, report })
+}
+
+/// Then read what was said in them, for search and for the lines changed.
+fn load_messages(mut report: Report) -> anyhow::Result<Loaded> {
+    let mut store = Store::open()?;
+    store.refresh_messages(&mut report)?;
+    Ok(Loaded { sessions: listed(&store)?, report })
+}
+
+/// The lines at the foot of the sidebar.
+fn status(sessions: usize, report: &Report) -> SharedString {
+    format!("{} sessions\nindexed in {:.0?}", sessions, report.elapsed).into()
 }
 
 /// What the main column is showing.
@@ -161,13 +176,15 @@ pub struct Home {
     search_time: Duration,
     list: ListState,
     status: SharedString,
+    /// Until the first look for sessions is done. What is listed is then what
+    /// the index last had, which on a first run is nothing.
+    loading: bool,
     pub focus: FocusHandle,
 }
 
 impl Home {
     pub fn new(
         sessions: Vec<Session>,
-        status: SharedString,
         query: String,
         cx: &mut Context<Self>,
     ) -> Home {
@@ -229,7 +246,8 @@ impl Home {
             searcher: Searcher::new(),
             search_time: Duration::ZERO,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
-            status,
+            status: "Reading your\nsessions…".into(),
+            loading: true,
             focus: cx.focus_handle(),
         };
         if first_run && !summaries_ready {
@@ -241,7 +259,6 @@ impl Home {
             this.update(cx, |_, cx| cx.notify()).ok();
         });
         home.recompute();
-        home.pump_summaries(cx);
 
         // Blink the search caret, but only while it is on screen in the
         // window being typed into, so an idle window draws nothing.
@@ -263,30 +280,16 @@ impl Home {
         })
         .detach();
 
-        // Look for new and changed sessions for as long as the window lives.
+        // Look for new and changed sessions, now that the window need not
+        // wait for them, and for as long as it lives.
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(REFRESH_EVERY).await;
-            let (sessions, status) = cx.background_executor().spawn(async { load() }).await;
-            let alive = this.update(cx, |this, cx| this.apply_sessions(sessions, status, cx));
-            if alive.is_err() {
+            if !Self::refresh(&this, cx).await {
                 break;
             }
+            cx.background_executor().timer(REFRESH_EVERY).await;
         })
         .detach();
 
-        // Development aid: write the selected session's summary on launch,
-        // to exercise the background path without a click.
-        if std::env::var_os("SCROLLBACK_DEV_SUMMARIZE").is_some() {
-            home.summarize_selected(cx);
-        }
-        // Development aid: open straight into the selected session's transcript.
-        // `SCROLLBACK_DEV_READ=message` opens the first message result instead.
-        if let Ok(what) = std::env::var("SCROLLBACK_DEV_READ") {
-            if what == "message" && !home.message_hits.is_empty() {
-                home.selected = Some(home.hits.len());
-            }
-            home.open_transcript_now(cx);
-        }
         // Development aid: `SCROLLBACK_VIEW=activity` opens on the activity
         // view, and `SCROLLBACK_RANGE=30` picks its period.
         if std::env::var("SCROLLBACK_VIEW").as_deref() == Ok("activity") {
@@ -297,6 +300,58 @@ impl Home {
             home.show_activity(cx);
         }
         home
+    }
+
+    /// Development aids that act on a session, once there are some.
+    fn dev_open(&mut self, cx: &mut Context<Self>) {
+        // Development aid: write the selected session's summary on launch,
+        // to exercise the background path without a click.
+        if std::env::var_os("SCROLLBACK_DEV_SUMMARIZE").is_some() {
+            self.summarize_selected(cx);
+        }
+        // Development aid: open straight into the selected session's transcript.
+        // `SCROLLBACK_DEV_READ=message` opens the first message result instead.
+        if let Ok(what) = std::env::var("SCROLLBACK_DEV_READ") {
+            if what == "message" && !self.message_hits.is_empty() {
+                self.selected = Some(self.hits.len());
+            }
+            self.open_transcript_now(cx);
+        }
+    }
+
+    /// Look for new and changed sessions in the background: first which there
+    /// are, shown as soon as they are known, then what was said in them.
+    /// Returns whether the window is still there.
+    async fn refresh(this: &gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp) -> bool {
+        let found = cx.background_executor().spawn(async { load_sessions() }).await;
+        let report = match found {
+            Ok(Loaded { sessions, report }) => {
+                let status = status(sessions.len(), &report);
+                let shown = this.update(cx, |this, cx| this.apply_sessions(sessions, status, false, cx));
+                if shown.is_err() {
+                    return false;
+                }
+                report
+            }
+            Err(err) => return this.update(cx, |this, cx| this.refresh_failed(err, cx)).is_ok(),
+        };
+        let read = cx.background_executor().spawn(async { load_messages(report) }).await;
+        this.update(cx, |this, cx| match read {
+            Ok(Loaded { sessions, report }) => {
+                let status = status(sessions.len(), &report);
+                this.apply_sessions(sessions, status, report.messages_indexed > 0, cx);
+            }
+            Err(err) => this.refresh_failed(err, cx),
+        })
+        .is_ok()
+    }
+
+    /// Say why, and leave the sessions already listed where they are.
+    fn refresh_failed(&mut self, err: anyhow::Error, cx: &mut Context<Self>) {
+        self.loading = false;
+        self.status =
+            format!("Could not read the index: {err:#}. Press {} to try again.", ui::shortcut("R")).into();
+        cx.notify();
     }
 
     /// Follow whether the window has the keyboard, so the caret only blinks
@@ -499,33 +554,48 @@ impl Home {
     }
 
     fn reindex(&mut self, cx: &mut Context<Self>) {
-        let (sessions, status) = load();
         // A manual reindex is also a request to try again.
         self.failed.clear();
         self.digest_failed = None;
         self.digest_error = None;
         self.paused_until = None;
-        self.sessions = sessions;
-        self.status = status;
-        self.recompute();
-        self.pump_summaries(cx);
-        self.pump_digest(cx);
+        self.status = "Looking for new\nsessions…".into();
+        cx.spawn(async move |this, cx| {
+            Self::refresh(&this, cx).await;
+        })
+        .detach();
         cx.notify();
     }
 
     /// Take in a fresh read of the index. When nothing has changed the view
     /// is left exactly as it is; otherwise the selection and scroll position
-    /// are carried over.
-    fn apply_sessions(&mut self, sessions: Vec<Session>, status: SharedString, cx: &mut Context<Self>) {
-        let fingerprint = |list: &[Session]| -> Vec<(String, i64, bool, Option<i64>)> {
+    /// are carried over. `messages` says that more of what was said can now be
+    /// searched, which can change what a search finds.
+    fn apply_sessions(
+        &mut self,
+        sessions: Vec<Session>,
+        status: SharedString,
+        messages: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let fingerprint = |list: &[Session]| -> Vec<_> {
             list.iter()
-                .map(|s| (s.key(), s.updated_ms, s.summary.is_some(), s.summary_for_ms))
+                .map(|s| {
+                    let lines = (s.lines_added, s.lines_removed);
+                    (s.key(), s.updated_ms, s.summary.is_some(), s.summary_for_ms, lines)
+                })
                 .collect()
         };
         self.status = status;
-        if fingerprint(&sessions) != fingerprint(&self.sessions) {
+        let first = std::mem::replace(&mut self.loading, false);
+        let search_again = messages && !self.query.trim().is_empty();
+        if search_again || fingerprint(&sessions) != fingerprint(&self.sessions) {
+            // A window that has just opened, and not been touched, starts on
+            // the newest session, not the one that was newest last time.
+            let untouched = first && self.selected == Some(0) && self.reading.is_none();
             let selected_key = self
                 .selected
+                .filter(|_| !untouched)
                 .and_then(|selection| self.hits.get(selection))
                 .map(|hit| self.sessions[hit.index].key());
             let reading_key = self
@@ -562,6 +632,9 @@ impl Home {
             // The day may have turned over even though no session changed.
             self.refresh_activity();
         }
+        if first {
+            self.dev_open(cx);
+        }
         self.pump_summaries(cx);
         self.pump_digest(cx);
         cx.notify();
@@ -572,7 +645,8 @@ impl Home {
     /// Does nothing when the setting is off or the plan limit was reported
     /// recently.
     fn pump_summaries(&mut self, cx: &mut Context<Self>) {
-        if self.first_run || !self.summaries_ready || !self.config.auto_summarize {
+        // Until the first look is done, which are due one is not known.
+        if self.loading || self.first_run || !self.summaries_ready || !self.config.auto_summarize {
             return;
         }
         if self.paused_until.is_some_and(|until| Instant::now() < until) {
@@ -618,9 +692,7 @@ impl Home {
         self.summaries_ready = scrollback_core::provider::ready(&self.config).is_ok();
         if reread {
             cx.spawn(async move |this, cx| {
-                let (sessions, status) = cx.background_executor().spawn(async { load() }).await;
-                this.update(cx, |this, cx| this.apply_sessions(sessions, status, cx))
-                    .ok();
+                Self::refresh(&this, cx).await;
             })
             .detach();
         }
@@ -1602,7 +1674,23 @@ impl Render for Home {
                 .child(div().flex_1().min_h(px(0.)).child(self.first_run_view(&t, cx)));
             return chrome::frame(root, window, &t);
         }
-        let feed: AnyElement = if self.rows.is_empty() {
+        let feed: AnyElement = if self.loading && self.sessions.is_empty() {
+            div()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .justify_center()
+                // The search box's column, which the sessions will be in too.
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(924.))
+                        .px(px(GUTTER))
+                        .pt(px(8.))
+                        .child(ui::placeholders(9, &t)),
+                )
+                .into_any_element()
+        } else if self.rows.is_empty() {
             let filtered = self.filter_words();
             let message = if self.sessions.is_empty() {
                 "No sessions found on this computer yet.".to_string()

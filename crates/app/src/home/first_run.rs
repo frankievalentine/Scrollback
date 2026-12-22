@@ -101,7 +101,7 @@ impl Home {
         let mut harnesses = div().flex().flex_col();
         let rows: Vec<&Found> = found.iter().filter(|f| f.present).collect();
         for f in rows {
-            harnesses = harnesses.child(harness_row(f, t));
+            harnesses = harnesses.child(harness_row(f, self.loading, t));
         }
         let missing: Vec<&str> = found.iter().filter(|f| !f.present).map(|f| f.origin.name()).collect();
         if !missing.is_empty() {
@@ -315,6 +315,9 @@ impl Home {
         let mut card = div().flex().flex_col().child(
             label("Most recent", t).pb(px(10.)).border_b_1().border_color(t.line),
         );
+        if self.loading && self.sessions.is_empty() {
+            return card.child(ui::placeholders(RECENT_SHOWN, t));
+        }
         if self.sessions.is_empty() {
             return card.child(
                 div()
@@ -373,8 +376,9 @@ impl Home {
     }
 }
 
-fn harness_row(f: &Found, t: &Theme) -> impl IntoElement {
+fn harness_row(f: &Found, loading: bool, t: &Theme) -> impl IntoElement {
     let status = match f.sessions {
+        0 if loading => "reading…".to_string(),
         0 => "no sessions yet".to_string(),
         n => counted(n, "session"),
     };

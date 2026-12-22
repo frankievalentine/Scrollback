@@ -44,6 +44,10 @@ impl Home {
         )
     }
 
+    fn no_sessions(&self) -> &'static str {
+        if self.loading { "Reading your sessions…" } else { "No sessions in this period." }
+    }
+
     /// Work the totals out again and look up the digest saved for them.
     pub(super) fn refresh_activity(&mut self) {
         let days = (self.range_days > 0).then_some(self.range_days);
@@ -130,7 +134,7 @@ impl Home {
     /// or out of date. Follows the auto-summarize setting, and waits for
     /// session summaries still being written so the digest is written once.
     pub(super) fn pump_digest(&mut self, cx: &mut Context<Self>) {
-        if self.first_run || !self.summaries_ready {
+        if self.loading || self.first_run || !self.summaries_ready {
             return;
         }
         if self.view != View::Activity || !self.config.auto_summarize {
@@ -237,7 +241,7 @@ impl Home {
             .child(headline(u, self.narrow, t))
             .child(self.measure_row(t, cx));
         if u.figures.sessions == 0 {
-            column = column.child(div().pt(px(30.)).text_color(t.ink3).child("No sessions in this period."));
+            column = column.child(div().pt(px(30.)).text_color(t.ink3).child(self.no_sessions()));
         } else {
             let pair = div()
                 .flex()
@@ -829,7 +833,7 @@ impl Home {
                     .line_height(px(25.))
                     .child(digest.text.clone()),
             ),
-            None if a.sessions == 0 => written.child(quiet("No sessions in this period.")),
+            None if a.sessions == 0 => written.child(quiet(self.no_sessions())),
             None if a.summarized == 0 => {
                 written.child(quiet("None of these sessions has a summary yet."))
             }

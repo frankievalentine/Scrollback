@@ -102,9 +102,9 @@ fn open_main_with(
         }
     }
 
-    // The index refresh takes well under a second, so it runs before the
-    // window opens and the first frame already shows real sessions.
-    let (sessions, status) = home::load();
+    // Open with the sessions already in the index, if any. Looking for new
+    // ones can take seconds the first time, so the window does that itself.
+    let sessions = home::saved();
     // Development aid: `SCROLLBACK_HEIGHT=1300` opens a taller window, to
     // see a whole view in one screenshot.
     let height = std::env::var("SCROLLBACK_HEIGHT")
@@ -122,7 +122,7 @@ fn open_main_with(
                 ..Default::default()
             },
             move |window, cx| {
-                let view = cx.new(|cx| Home::new(sessions, status, query, cx));
+                let view = cx.new(|cx| Home::new(sessions, query, cx));
                 view.update(cx, |home, cx| home.watch_window(window, cx));
                 { let focus = view.read(cx).focus.clone(); window.focus(&focus, cx); }
                 view

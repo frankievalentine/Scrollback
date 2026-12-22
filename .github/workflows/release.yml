@@ -104,14 +104,17 @@ jobs:
     needs: [macos, linux, windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: packages
           merge-multiple: true
+      # How to install comes first, then the list of changes.
       - name: Create a draft release with the packages
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" packages/* \
-            --repo "$GITHUB_REPOSITORY" --draft --title "Scrollback ${TAG#v}" --generate-notes
+            --repo "$GITHUB_REPOSITORY" --draft --title "Scrollback ${TAG#v}" \
+            --notes-file packaging/release-notes.md --generate-notes

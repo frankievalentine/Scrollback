@@ -4,7 +4,7 @@
 
 use crate::theme::{line_up, mono, text, Face, Theme, SHOW_FONT, UI_FONT};
 use gpui::{
-    div, point, prelude::*, px, svg, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight,
+    div, point, prelude::*, px, relative, svg, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight,
     InteractiveElement, ScrollHandle, SharedString, Stateful, Styled, Window,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -511,4 +511,37 @@ macro_rules! takes_typing {
             }
         }
     };
+}
+
+/// Where sessions will be, while they are still being read: a title and a
+/// line under it for each, breathing slowly as one.
+pub fn placeholders(rows: usize, t: &Theme) -> AnyElement {
+    // Of different lengths, as titles are; the same ones every time.
+    const TITLES: [f32; 5] = [0.42, 0.31, 0.52, 0.37, 0.46];
+    const LINES: [f32; 4] = [0.78, 0.64, 0.86, 0.71];
+    let line = |width: f32, height: f32| {
+        div().w(relative(width)).h(px(height)).rounded(px(4.)).bg(t.line)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .children((0..rows).map(|row| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(11.))
+                .py(px(17.))
+                .border_b_1()
+                .border_color(t.line)
+                .child(line(TITLES[row % TITLES.len()], 13.))
+                .child(line(LINES[row % LINES.len()], 9.))
+        }))
+        .with_animation(
+            "placeholders",
+            gpui::Animation::new(std::time::Duration::from_millis(1600))
+                .repeat()
+                .with_easing(gpui::pulsating_between(0.5, 1.)),
+            |rows, delta| rows.opacity(delta),
+        )
+        .into_any_element()
 }

@@ -21,7 +21,7 @@ pub use activity::Activity;
 pub use config::{Config, QUIET_MINUTES};
 pub use provider::{Endpoint, Provider};
 pub use model::{Harness, Origin, Outcome, Session, Summary};
-pub use store::{Digest, MessageHit, Store};
+pub use store::{Digest, MessageHit, Report, Store};
 
 use std::path::PathBuf;
 
